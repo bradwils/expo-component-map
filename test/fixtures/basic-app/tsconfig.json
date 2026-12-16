@@ -1,0 +1,11 @@
+{
+  // Expo's base config lives in node_modules and only sets compiler flags.
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@/*": ["./src/*"],
+      "@/assets/*": ["./assets/*"]
+    }
+  }
+}

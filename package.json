@@ -1,0 +1,182 @@
+{
+  "name": "expo-component-map",
+  "displayName": "Expo Component Map",
+  "description": "See your Expo Router routes, navigators (Stack, Tabs, NativeTabs) and which components are used where.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/expo-component-map.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "expo",
+    "expo-router",
+    "react-native",
+    "components",
+    "native tabs"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:app.json",
+    "workspaceContains:app.config.js",
+    "workspaceContains:app.config.ts"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "expoMap",
+          "title": "Expo Map",
+          "icon": "media/expo-map.svg"
+        }
+      ]
+    },
+    "views": {
+      "expoMap": [
+        {
+          "id": "expoMap.routes",
+          "name": "Routes"
+        },
+        {
+          "id": "expoMap.components",
+          "name": "Components"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "expoMap.refresh",
+        "title": "Refresh",
+        "category": "Expo Map",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "expoMap.filterComponents",
+        "title": "Filter Components…",
+        "category": "Expo Map",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "expoMap.clearFilter",
+        "title": "Clear Filter",
+        "category": "Expo Map",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "expoMap.showExternal",
+        "title": "Show Package Components (e.g. NativeTabs, View)",
+        "category": "Expo Map",
+        "icon": "$(package)"
+      },
+      {
+        "command": "expoMap.hideExternal",
+        "title": "Hide Package Components",
+        "category": "Expo Map",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "expoMap.showWhereUsed",
+        "title": "Show Where Used",
+        "category": "Expo Map",
+        "icon": "$(references)"
+      },
+      {
+        "command": "expoMap.openLocation",
+        "title": "Open Location",
+        "category": "Expo Map"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "expoMap.refresh",
+          "when": "view == expoMap.routes",
+          "group": "navigation@9"
+        },
+        {
+          "command": "expoMap.filterComponents",
+          "when": "view == expoMap.components",
+          "group": "navigation@1"
+        },
+        {
+          "command": "expoMap.clearFilter",
+          "when": "view == expoMap.components && expoMap.filterActive",
+          "group": "navigation@2"
+        },
+        {
+          "command": "expoMap.showExternal",
+          "when": "view == expoMap.components && !expoMap.showExternal",
+          "group": "navigation@3"
+        },
+        {
+          "command": "expoMap.hideExternal",
+          "when": "view == expoMap.components && expoMap.showExternal",
+          "group": "navigation@3"
+        },
+        {
+          "command": "expoMap.refresh",
+          "when": "view == expoMap.components",
+          "group": "navigation@9"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "expoMap.showWhereUsed",
+          "when": "editorLangId =~ /^(typescriptreact|typescript|javascriptreact|javascript)$/",
+          "group": "0_navigation@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "expoMap.openLocation",
+          "when": "false"
+        },
+        {
+          "command": "expoMap.showWhereUsed",
+          "when": "editorLangId =~ /^(typescriptreact|typescript|javascriptreact|javascript)$/"
+        },
+        {
+          "command": "expoMap.clearFilter",
+          "when": "expoMap.filterActive"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Expo Component Map",
+      "properties": {
+        "expoMap.showExternalComponents": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also list components that come from packages (expo-router, react-native, …) in the Components view, with their usage sites."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "npm run typecheck && node esbuild.js",
+    "watch": "node esbuild.js --watch",
+    "typecheck": "tsc -p . --noEmit",
+    "build:tests": "tsc -p .",
+    "test": "npm run build:tests && npm run test:unit && npm run compile && npm run test:integration",
+    "test:unit": "node --test \"out/test/unit/**/*.test.js\"",
+    "test:integration": "node out/test/integration/runTest.js",
+    "vscode:prepublish": "npm run typecheck && node esbuild.js --production",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}

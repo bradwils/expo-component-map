@@ -1,0 +1,9 @@
+# Everything not needed at runtime is excluded from the .vsix.
+# The bundle in dist/ already contains all code (including TypeScript).
+**
+!dist/extension.js
+!media/**
+!package.json
+!README.md
+!LICENSE
+!CHANGELOG.md

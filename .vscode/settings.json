@@ -1,0 +1,5 @@
+{
+  "files.exclude": { "out": false, "dist": false },
+  "search.exclude": { "out": true, "dist": true, ".vscode-test": true },
+  "typescript.tsdk": "node_modules/typescript/lib"
+}

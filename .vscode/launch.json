@@ -1,9 +1,31 @@
 {
   // Press F5 (or Run > Start Debugging) to launch a second VS Code window
   // ("Extension Development Host") with this extension loaded.
+  //
+  // To try it on YOUR OWN Expo project: start "Run Extension (choose a project folder…)"
+  // and paste the project's absolute path, or start any configuration and then use
+  // File > Open Folder… inside the Extension Development Host window. The extension
+  // stays loaded in that window whichever folder you open.
   "version": "0.2.0",
+  "inputs": [
+    {
+      "id": "projectFolder",
+      "type": "promptString",
+      "description": "Absolute path of the Expo project to open in the Extension Development Host",
+      "default": "${workspaceFolder}/../sandbox-app"
+    }
+  ],
   "configurations": [
     {
+      "name": "Run Extension (choose a project folder…)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}", "${input:projectFolder}"],
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "preLaunchTask": "npm: compile"
+    },
+    {
+      // Opens ../sandbox-app (the small test project next to this folder).
       "name": "Run Extension",
       "type": "extensionHost",
       "request": "launch",

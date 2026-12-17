@@ -36,6 +36,16 @@ npm run compile      # type-checks and bundles src/ into dist/extension.js
 
 `console.log` output and breakpoints in `src/` work in the first window (Debug Console).
 
+### Try it on your own Expo project
+
+"Run Extension" always opens `../sandbox-app`. To look at your own app instead, use one of these:
+
+- **Open your folder in the development window.** Start any of the "Run Extension" configurations, then in the **[Extension Development Host]** window choose **File > Open Folder…** and pick your project (the folder that contains `app.json` and `app/` or `src/app/`). The extension stays loaded in that window, whatever folder you open, and VS Code remembers the folder next time.
+- **Choose the folder when you start.** In the Run and Debug panel, pick **"Run Extension (choose a project folder…)"** and press F5. VS Code asks for a path: paste the absolute path of your project (for example `/Users/me/work/my-expo-app`).
+- **Install it for real.** Build a `.vsix` (see below) and install it in your normal VS Code. Then just open your project as usual; the **Expo Map** icon appears in the Activity Bar.
+
+The extension reads files only. It doesn't change your project, and it doesn't need `npm install`, Metro or a simulator to have run there.
+
 ### Things to try
 
 | Action | How |

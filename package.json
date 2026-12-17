@@ -2,7 +2,7 @@
   "name": "expo-component-map",
   "displayName": "Expo Component Map",
   "description": "See your Expo Router routes, navigators (Stack, Tabs, NativeTabs) and which components are used where.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {

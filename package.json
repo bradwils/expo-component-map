@@ -2,7 +2,7 @@
   "name": "expo-component-map",
   "displayName": "Expo Component Map",
   "description": "See your Expo Router routes, navigators (Stack, Tabs, NativeTabs) and which components are used where.",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "publisher": "local",
   "license": "MIT",
   "repository": {
@@ -72,7 +72,7 @@
       },
       {
         "command": "expoMap.filterComponents",
-        "title": "Filter Components\u2026",
+        "title": "Filter Components…",
         "category": "Expo Map",
         "icon": "$(filter)"
       },
@@ -187,7 +187,7 @@
         "expoMap.showExternalComponents": {
           "type": "boolean",
           "default": false,
-          "description": "Also list components that come from packages (expo-router, react-native, \u2026) in the Components view, with their usage sites."
+          "description": "Also list components that come from packages (expo-router, react-native, …) in the Components view, with their usage sites."
         },
         "expoMap.devServerUrl": {
           "type": "string",

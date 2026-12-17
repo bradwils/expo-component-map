@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { ExpoMapApi } from '../../../src/extension';
+import { ProjectService } from '../../../src/projectService';
 import type { MapNode } from '../../../src/views/nodes';
 
 type Step = { name: string; fn: () => Promise<void> };
@@ -25,6 +26,17 @@ async function waitFor(cond: () => boolean, ms = 8000): Promise<void> {
     await new Promise((r) => setTimeout(r, 100));
   }
 }
+
+/** Every tree item id below `nodes` (expanding up to `depth` levels). */
+function collectIds(api: ExpoMapApi, provider: 'routes' | 'components', nodes: MapNode[], depth: number, out: string[] = []): string[] {
+  for (const n of nodes) {
+    out.push(String(api[provider].getTreeItem(n).id));
+    if (depth > 0) collectIds(api, provider, api[provider].getChildren(n), depth - 1, out);
+  }
+  return out;
+}
+
+const duplicates = (ids: string[]): string[] => ids.filter((id, i) => ids.indexOf(id) !== i);
 
 export async function run(): Promise<void> {
   const ext = vscode.extensions.getExtension<ExpoMapApi>('local.expo-component-map');
@@ -131,6 +143,106 @@ export async function run(): Promise<void> {
           fs.unlinkSync(file);
         }
         await waitFor(() => card() === before);
+      },
+    },
+    {
+      name: 'Renaming and deleting a folder updates the index (watcher sees folders)',
+      fn: async () => {
+        const dirA = path.join(root, 'src/components/tmp-folder-a');
+        const dirB = path.join(root, 'src/components/tmp-folder-b');
+        const has = (f: string) => !!api.service.index!.getFile(f);
+        fs.mkdirSync(dirA, { recursive: true });
+        fs.writeFileSync(path.join(dirA, 'TmpWidget.tsx'), `export function TmpWidget() { return null; }\n`);
+        try {
+          await waitFor(() => has(path.join(dirA, 'TmpWidget.tsx')));
+          fs.renameSync(dirA, dirB);
+          await waitFor(() => !has(path.join(dirA, 'TmpWidget.tsx')) && has(path.join(dirB, 'TmpWidget.tsx')));
+        } finally {
+          fs.rmSync(dirA, { recursive: true, force: true });
+          fs.rmSync(dirB, { recursive: true, force: true });
+        }
+        await waitFor(() => !has(path.join(dirB, 'TmpWidget.tsx')));
+      },
+    },
+    {
+      name: 'Changes made while the first index is being built are not lost',
+      fn: async () => {
+        const file = path.join(root, 'src/components/TmpDuringIndex.tsx');
+        const svc = new ProjectService();
+        try {
+          let wrote = false;
+          const sub = svc.onDidChange(() => {
+            // First progress report: the file list has been read, parsing is under way.
+            if (!wrote && svc.state.kind === 'indexing' && svc.state.total > 0) {
+              wrote = true;
+              fs.writeFileSync(file, `export function TmpDuringIndex() { return null; }\n`);
+              (svc as unknown as { queue(f: string): void }).queue(file); // the watcher event, arriving mid-index
+            }
+          });
+          await svc.reindex();
+          sub.dispose();
+          assert.ok(wrote, 'saw an indexing progress event');
+          // Applied before reindex() resolves (not just later via a debounced watcher event).
+          assert.ok(svc.index?.getFile(file), 'file changed during indexing is in the index');
+        } finally {
+          svc.dispose();
+          fs.rmSync(file, { force: true });
+        }
+      },
+    },
+    {
+      name: 'Unsaved editor text is dropped from the index when the editor is closed without saving',
+      fn: async () => {
+        const file = path.join(root, 'src/app/tmp-unsaved.tsx');
+        const card = () => api.service.index!.usagesOfKey(`${path.join(root, 'src/components/Card.tsx')}#Card`).length;
+        fs.writeFileSync(file, `export default function TmpUnsaved() { return null; }\n`);
+        try {
+          await waitFor(() => !!api.service.index!.getFile(file));
+          const before = card();
+          const doc = await vscode.workspace.openTextDocument(file);
+          const editor = await vscode.window.showTextDocument(doc);
+          await editor.edit((e) =>
+            e.replace(
+              new vscode.Range(0, 0, doc.lineCount, 0),
+              `import { Card } from '@/components';\nexport default function TmpUnsaved() { return <Card title="unsaved" />; }\n`,
+            ),
+          );
+          editor.selection = new vscode.Selection(1, 50, 1, 50); // on "Card"
+          await api.showWhereUsed(editor); // pushes the unsaved text into the index
+          api.components.clearFocusAndFilter();
+          assert.equal(card(), before + 1);
+          await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+          await waitFor(() => card() === before);
+        } finally {
+          fs.rmSync(file, { force: true });
+        }
+      },
+    },
+    {
+      name: 'Tree item ids are unique (docs.tsx next to docs/, same-named nested components)',
+      fn: async () => {
+        const files = {
+          'src/app/tmpdocs.tsx': `export default function DocsFile() { return null; }\n`,
+          'src/app/tmpdocs/index.tsx': `export default function DocsIndex() { return null; }\n`,
+          'src/components/TmpDupes.tsx': `export function ListA() { function Item() { return <ListB />; } return <Item />; }\nexport function ListB() { function Item() { return <ListA />; } return <Item />; }\n`,
+        };
+        for (const [rel, text] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+          fs.writeFileSync(path.join(root, rel), text);
+        }
+        try {
+          await waitFor(() => Object.keys(files).every((rel) => !!api.service.index!.getFile(path.join(root, rel))));
+          await waitFor(() => api.components.getChildren().filter((n) => label(api, n, 'components') === 'Item').length === 2);
+          const routeIds = collectIds(api, 'routes', api.routes.getChildren(), 3);
+          assert.ok(routeIds.length > 10);
+          assert.deepEqual(duplicates(routeIds), []);
+          const componentIds = collectIds(api, 'components', api.components.getChildren(), 0);
+          assert.deepEqual(duplicates(componentIds), []);
+        } finally {
+          fs.rmSync(path.join(root, 'src/app/tmpdocs'), { recursive: true, force: true });
+          for (const rel of Object.keys(files)) fs.rmSync(path.join(root, rel), { force: true });
+        }
+        await waitFor(() => !api.service.index!.getFile(path.join(root, 'src/components/TmpDupes.tsx')));
       },
     },
   ];

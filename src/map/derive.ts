@@ -384,7 +384,9 @@ export class StructureTree {
       if (chain.has(c.id) && c.kind !== 'external') continue;
       const count = Number(e.meta?.count ?? 1);
       const d = describe(this.gi, c);
-      out.push(this.make(node, c.id, 'renders', count > 1 ? { sub: `${d.sub ? `${d.sub} ` : ''}×${count}` } : undefined));
+      // `ItemSeparatorComponent={Sep}`: passed as a prop rather than rendered as <Sep/>.
+      const tag = e.meta?.reference ? `as ${String(e.meta.prop)}` : count > 1 ? `×${count}` : '';
+      out.push(this.make(node, c.id, 'renders', tag ? { sub: `${d.sub ? `${d.sub} ` : ''}${tag}` } : undefined));
     }
     return out;
   }

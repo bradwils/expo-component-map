@@ -16,7 +16,9 @@ import { promises as fsp } from 'fs';
 import * as path from 'path';
 import { analyzeFile } from './parser';
 import {
+  componentId,
   componentKey,
+  enclosingIdOf,
   externalKey,
   type ComponentDef,
   type FileAnalysis,
@@ -29,7 +31,7 @@ import {
   type RouteNode,
   type UsageSite,
 } from './model';
-import { canonicalModule, ModuleResolver, nodeFsHost, SOURCE_EXTENSIONS, type FsHost } from './resolver';
+import { canonicalModule, ModuleResolver, nodeFsHost, SOURCE_EXTENSIONS, type FsHost, type Resolution } from './resolver';
 import { buildRouteTree, findAppDir, resolveRouteName } from './routes';
 
 /** Folder names skipped anywhere in the tree. */
@@ -50,28 +52,69 @@ export function isIgnoredPath(root: string, file: string): boolean {
   return parts.slice(0, -1).some((p) => ALWAYS_IGNORED_DIRS.has(p));
 }
 
-/** Recursively list workspace source files, skipping ignored folders. */
-export async function listSourceFiles(root: string): Promise<string[]> {
+/**
+ * Recursively list workspace source files, skipping ignored folders.
+ * Pass `dir` (a folder inside `root`) to list only that folder.
+ *
+ * Symlinked folders are followed when they point outside the workspace (a
+ * link to a folder inside it would only duplicate files that are listed under
+ * their real path anyway). A set of real paths guards against link cycles.
+ */
+export async function listSourceFiles(root: string, dir: string = root): Promise<string[]> {
   const out: string[] = [];
-  const walk = async (dir: string, depth: number): Promise<void> => {
+  let rootReal: string;
+  try {
+    rootReal = await fsp.realpath(root);
+  } catch {
+    return out;
+  }
+  const followed = new Set<string>([rootReal]);
+  const shouldFollow = async (link: string): Promise<boolean> => {
+    let real: string;
+    try {
+      real = await fsp.realpath(link);
+    } catch {
+      return false;
+    }
+    const within = (child: string, parent: string): boolean => child === parent || child.startsWith(parent + path.sep);
+    // Inside the workspace (listed directly), an ancestor of it, or already followed: skip.
+    if (within(real, rootReal) || within(rootReal, real) || followed.has(real)) return false;
+    followed.add(real);
+    return true;
+  };
+  const walk = async (current: string, depth: number): Promise<void> => {
     let entries: import('fs').Dirent[];
     try {
-      entries = await fsp.readdir(dir, { withFileTypes: true });
+      entries = await fsp.readdir(current, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
+      const full = path.join(current, e.name);
+      let isDir = e.isDirectory();
+      let isFile = e.isFile();
+      if (e.isSymbolicLink()) {
+        try {
+          const st = await fsp.stat(full);
+          isDir = st.isDirectory();
+          isFile = st.isFile();
+        } catch {
+          continue; // dangling link
+        }
+        if (isDir && !(await shouldFollow(full))) continue;
+      }
+      if (isDir) {
         if (ALWAYS_IGNORED_DIRS.has(e.name)) continue;
         if (depth === 0 && ROOT_IGNORED_DIRS.has(e.name)) continue;
         await walk(full, depth + 1);
-      } else if (e.isFile() && isSourceFile(full)) {
+      } else if (isFile && isSourceFile(full)) {
         out.push(full);
       }
     }
   };
-  await walk(root, 0);
+  const start = path.resolve(dir);
+  const rel = path.relative(path.resolve(root), start);
+  await walk(start, rel ? rel.split(path.sep).length : 0);
   return out.sort();
 }
 
@@ -98,11 +141,15 @@ interface Derived {
   /** Origin of every JSX usage: file -> index -> origin. */
   origins: Map<string, Origin[]>;
   externals: Map<string, ComponentEntry>;
+  /** Components passed as prop values, per file (`kind: 'reference'` usage sites). */
+  references: Map<string, UsageSite[]>;
 }
 
 type ExportTarget =
   | { kind: 'local'; file: string; name: string }
-  | { kind: 'external'; package: string; name: string };
+  | { kind: 'external'; package: string; name: string }
+  /** `export * as NS from './x'` (or `import * as NS` + `export { NS }`): the whole module `file`. */
+  | { kind: 'namespace'; file: string };
 
 export class ProjectIndex {
   readonly resolver: ModuleResolver;
@@ -111,6 +158,10 @@ export class ProjectIndex {
   private readonly files = new Map<string, FileAnalysis>();
   private derived: Derived | undefined;
   private exportCache = new Map<string, ExportTarget | null>();
+  /** Incremented whenever `findExport` cuts a re-export cycle (results computed meanwhile are not cached if empty). */
+  private cycleCuts = 0;
+  /** Lower-cased path -> indexed path, for case-insensitive import matching. */
+  private lowerCaseFiles: Map<string, string> | undefined;
   private appDirCache: string | null | undefined;
   private routeTreeCache: RouteNode | null | undefined;
   private version = 0;
@@ -158,14 +209,39 @@ export class ProjectIndex {
     this.invalidate(isNew);
   }
 
-  /** Re-read one file from disk (or drop it if it no longer exists). */
+  /**
+   * Re-read one path from disk. Source files are re-parsed (or dropped if they
+   * no longer exist). Folders are handled too: a deleted (or renamed-away)
+   * folder drops everything under it, a new folder has its source files added.
+   */
   async refreshFile(file: string): Promise<void> {
     if (path.basename(file) === 'tsconfig.json' || path.basename(file) === 'jsconfig.json') {
       this.resolver.loadConfig();
       this.invalidate(false);
       return;
     }
-    if (!isSourceFile(file) || isIgnoredPath(this.root, file)) return;
+    if (isIgnoredPath(this.root, file)) return;
+    if (!isSourceFile(file)) {
+      let stat: import('fs').Stats | undefined;
+      try {
+        stat = await fsp.stat(file);
+      } catch {
+        this.removeFile(file); // gone: drop anything indexed under it
+        return;
+      }
+      if (!stat.isDirectory() || isIgnoredPath(this.root, path.join(file, 'x'))) return;
+      const added = await listSourceFiles(this.root, file);
+      const texts = await Promise.all(added.map((f) => fsp.readFile(f, 'utf8').catch(() => undefined)));
+      let isNew = false;
+      added.forEach((f, i) => {
+        const t = texts[i];
+        if (t === undefined) return;
+        isNew ||= !this.files.has(f);
+        this.files.set(f, analyzeFile(f, t));
+      });
+      if (added.length) this.invalidate(isNew);
+      return;
+    }
     try {
       const text = await fsp.readFile(file, 'utf8');
       this.setFile(file, text);
@@ -195,6 +271,7 @@ export class ProjectIndex {
     if (fileSetChanged) {
       this.resolver.clearCache();
       this.appDirCache = undefined;
+      this.lowerCaseFiles = undefined;
     }
   }
 
@@ -221,8 +298,32 @@ export class ProjectIndex {
     return out.sort((a, b) => a.name.localeCompare(b.name) || a.file.localeCompare(b.file));
   }
 
+  /** Find a component by id (see `componentId`) or, failing that, by name. */
   findComponent(file: string, name: string): ComponentDef | undefined {
-    return this.files.get(file)?.components.find((c) => c.name === name);
+    const comps = this.files.get(file)?.components;
+    return comps?.find((c) => componentId(c) === name) ?? comps?.find((c) => c.name === name);
+  }
+
+  /** The component for a local component key (`<file>#<id>`). */
+  findComponentByKey(key: string): ComponentDef | undefined {
+    const hash = key.lastIndexOf('#');
+    return hash < 0 ? undefined : this.findComponent(key.slice(0, hash), key.slice(hash + 1));
+  }
+
+  /**
+   * Resolve an import specifier. When the resolved file is not indexed under
+   * that exact name (e.g. `./row` vs `Row.tsx` on a case-insensitive disk),
+   * match it case-insensitively against the indexed files.
+   */
+  private resolve(fromFile: string, specifier: string): Resolution {
+    const res = this.resolver.resolve(fromFile, specifier);
+    if (res.kind !== 'file' || this.files.has(res.file)) return res;
+    if (!this.lowerCaseFiles) {
+      this.lowerCaseFiles = new Map();
+      for (const f of this.files.keys()) this.lowerCaseFiles.set(f.toLowerCase(), f);
+    }
+    const match = this.lowerCaseFiles.get(res.file.toLowerCase());
+    return match ? { kind: 'file', file: match } : res;
   }
 
   // ---------------------------------------------------------------------------
@@ -232,7 +333,7 @@ export class ProjectIndex {
   /** Where does the JSX tag of `usage` (in `file`) come from? */
   resolveUsage(file: string, usage: JsxUsage): Origin {
     const origins = this.ensureDerived().origins.get(file);
-    return origins?.[usage.index] ?? this.computeOrigin(file, usage.tag);
+    return origins?.[usage.index] ?? this.computeOrigin(file, usage.tag, enclosingIdOf(usage));
   }
 
   /**
@@ -243,7 +344,8 @@ export class ProjectIndex {
     return this.computeOrigin(file, name);
   }
 
-  private computeOrigin(file: string, tag: string): Origin {
+  /** `scope`: id of the component the tag is written in (picks the right one of same-named nested components). */
+  private computeOrigin(file: string, tag: string, scope?: string): Origin {
     const parts = tag.split('.');
     const root = parts[0];
     const rest = parts.slice(1);
@@ -256,16 +358,29 @@ export class ProjectIndex {
 
     const binding = fa.imports.find((b) => b.local === root && !b.typeOnly);
     if (!binding) {
-      if (rest.length === 0 && fa.components.some((c) => c.name === root)) {
-        return { kind: 'local', key: componentKey(file, root), file, name: root };
-      }
+      const def = rest.length === 0 ? this.localComponentInScope(fa, root, scope) : undefined;
+      if (def) return { kind: 'local', key: componentKey(file, componentId(def)), file, name: root };
       return unknown;
     }
     return this.resolveBinding(file, binding, rest) ?? unknown;
   }
 
+  /** The component called `name` visible from component `scope` (innermost definition wins). */
+  private localComponentInScope(fa: FileAnalysis, name: string, scope: string | undefined): ComponentDef | undefined {
+    const candidates = fa.components.filter((c) => c.name === name);
+    if (candidates.length <= 1) return candidates[0];
+    const seen = new Set<string>();
+    for (let s = scope; s !== undefined && !seen.has(s); ) {
+      seen.add(s);
+      const inner = candidates.find((c) => c.scope === s) ?? candidates.find((c) => componentId(c) === s);
+      if (inner) return inner;
+      s = fa.components.find((c) => componentId(c) === s)?.scope;
+    }
+    return candidates.find((c) => c.scope === undefined) ?? candidates[0];
+  }
+
   private resolveBinding(file: string, binding: ImportBinding, rest: string[]): Origin | undefined {
-    const res = this.resolver.resolve(file, binding.source);
+    const res = this.resolve(file, binding.source);
     if (res.kind === 'external') {
       let name: string;
       if (binding.kind === 'namespace') name = rest.length ? rest.join('.') : binding.local;
@@ -280,14 +395,21 @@ export class ProjectIndex {
       exportName = rest[0];
       remaining = rest.slice(1);
     }
-    const target = this.findExport(res.file, exportName);
+    let target = this.findExport(res.file, exportName);
+    // `export * as NS from './x'` then `<NS.Thing>`: keep walking into the namespace.
+    while (target?.kind === 'namespace') {
+      if (!remaining.length) return undefined;
+      target = this.findExport(target.file, remaining[0]);
+      remaining = remaining.slice(1);
+    }
     if (!target) return undefined;
     if (target.kind === 'external') {
       const name = [target.name, ...remaining].join('.');
       return { kind: 'external', key: externalKey(target.package, name), package: target.package, name };
     }
     if (remaining.length) return undefined; // e.g. <Card.Header> on a local compound component
-    return { kind: 'local', key: componentKey(target.file, target.name), file: target.file, name: target.name };
+    const def = this.findComponent(target.file, target.name);
+    return { kind: 'local', key: componentKey(target.file, def ? componentId(def) : target.name), file: target.file, name: target.name };
   }
 
   /** Follow exports (including barrel re-exports) of `file` to the real definition of `name`. */
@@ -295,10 +417,16 @@ export class ProjectIndex {
     const cacheKey = `${file}\0${name}`;
     const cached = this.exportCache.get(cacheKey);
     if (cached !== undefined) return cached ?? undefined;
-    if (seen.has(cacheKey)) return undefined;
+    if (seen.has(cacheKey)) {
+      this.cycleCuts++;
+      return undefined;
+    }
     seen.add(cacheKey);
+    const cutsBefore = this.cycleCuts;
     const result = this.findExportUncached(file, name, seen);
-    this.exportCache.set(cacheKey, result ?? null);
+    // An empty result reached by cutting a cycle depends on where the search
+    // started, so only cache it when no cycle was cut on the way.
+    if (result || this.cycleCuts === cutsBefore) this.exportCache.set(cacheKey, result ?? null);
     return result;
   }
 
@@ -310,22 +438,23 @@ export class ProjectIndex {
     if (local) {
       if (fa.components.some((c) => c.name === local.local)) return { kind: 'local', file, name: local.local };
       const b = fa.imports.find((i) => i.local === local.local);
-      if (b) return this.followImport(file, b);
+      if (b) return this.followImport(file, b, seen);
       return undefined;
     }
 
     for (const re of fa.reExports) {
       if (re.kind !== 'named' || re.exported !== name) continue;
-      const res = this.resolver.resolve(file, re.source);
+      const res = this.resolve(file, re.source);
       const imported = re.imported ?? name;
-      if (res.kind === 'external') return { kind: 'external', package: res.package, name: imported === 'default' ? name : imported };
+      if (res.kind === 'external') return { kind: 'external', package: res.package, name: imported === 'default' || imported === '*' ? name : imported };
+      if (imported === '*') return { kind: 'namespace', file: res.file };
       return this.findExport(res.file, imported, seen);
     }
 
     if (name !== 'default') {
       for (const re of fa.reExports) {
         if (re.kind !== 'all') continue;
-        const res = this.resolver.resolve(file, re.source);
+        const res = this.resolve(file, re.source);
         if (res.kind !== 'file') continue;
         const t = this.findExport(res.file, name, seen);
         if (t) return t;
@@ -334,13 +463,13 @@ export class ProjectIndex {
     return undefined;
   }
 
-  private followImport(file: string, b: ImportBinding): ExportTarget | undefined {
-    const res = this.resolver.resolve(file, b.source);
+  private followImport(file: string, b: ImportBinding, seen: Set<string>): ExportTarget | undefined {
+    const res = this.resolve(file, b.source);
     if (res.kind === 'external') {
       return { kind: 'external', package: res.package, name: b.kind === 'named' ? b.imported : b.local };
     }
-    if (b.kind === 'namespace') return undefined;
-    return this.findExport(res.file, b.imported);
+    if (b.kind === 'namespace') return { kind: 'namespace', file: res.file };
+    return this.findExport(res.file, b.imported, seen);
   }
 
   // ---------------------------------------------------------------------------
@@ -349,7 +478,7 @@ export class ProjectIndex {
 
   /** Platform variants share usages: `Button.ios.tsx#Button` and `Button.tsx#Button` -> `<dir>/Button#Button`. */
   private usageKeyFor(origin: Origin): string {
-    return origin.kind === 'local' ? componentKey(canonicalModule(origin.file), origin.name) : origin.key;
+    return origin.kind === 'local' ? canonicalModule(origin.file) + origin.key.slice(origin.key.lastIndexOf('#')) : origin.key;
   }
 
   private ensureDerived(): Derived {
@@ -357,31 +486,47 @@ export class ProjectIndex {
     const usages = new Map<string, UsageSite[]>();
     const origins = new Map<string, Origin[]>();
     const externals = new Map<string, ComponentEntry>();
+    const references = new Map<string, UsageSite[]>();
+    const add = (site: UsageSite): void => {
+      const { origin } = site;
+      const k = this.usageKeyFor(origin);
+      let arr = usages.get(k);
+      if (!arr) usages.set(k, (arr = []));
+      arr.push(site);
+      if (origin.kind === 'external') {
+        let entry = externals.get(origin.key);
+        if (!entry) externals.set(origin.key, (entry = { key: origin.key, origin, usages: [] }));
+        entry.usages.push(site);
+      }
+    };
     for (const fa of this.files.values()) {
       const list: Origin[] = [];
       for (const usage of fa.jsx) {
-        const origin = this.computeOrigin(fa.file, usage.tag);
+        const origin = this.computeOrigin(fa.file, usage.tag, enclosingIdOf(usage));
         list.push(origin);
-        const site: UsageSite = { file: fa.file, usage, origin };
-        const k = this.usageKeyFor(origin);
-        let arr = usages.get(k);
-        if (!arr) usages.set(k, (arr = []));
-        arr.push(site);
-        if (origin.kind === 'external') {
-          let entry = externals.get(origin.key);
-          if (!entry) externals.set(origin.key, (entry = { key: origin.key, origin, usages: [] }));
-          entry.usages.push(site);
-        }
+        add({ file: fa.file, usage, origin });
       }
       origins.set(fa.file, list);
+      // Components passed as prop values (`ItemSeparatorComponent={Sep}`) count as usages too.
+      for (const ref of fa.references ?? []) {
+        const origin = this.computeOrigin(fa.file, ref.name, enclosingIdOf(ref));
+        if (origin.kind !== 'local' && origin.kind !== 'external') continue;
+        const usage: JsxUsage = { index: -1, tag: ref.name, pos: ref.pos, parent: ref.element, enclosing: ref.enclosing, props: {} };
+        if (ref.enclosingId !== undefined) usage.enclosingId = ref.enclosingId;
+        const site: UsageSite = { file: fa.file, usage, origin, kind: 'reference', prop: ref.prop };
+        add(site);
+        let list = references.get(fa.file);
+        if (!list) references.set(fa.file, (list = []));
+        list.push(site);
+      }
     }
-    this.derived = { usages, origins, externals };
+    this.derived = { usages, origins, externals, references };
     return this.derived;
   }
 
   /** All usage sites of a local component (any platform variant). */
   usagesOfComponent(def: ComponentDef): UsageSite[] {
-    return this.ensureDerived().usages.get(componentKey(canonicalModule(def.file), def.name)) ?? [];
+    return this.ensureDerived().usages.get(componentKey(canonicalModule(def.file), componentId(def))) ?? [];
   }
 
   /** All usage sites for an origin key (local key, external key, ...). */
@@ -391,6 +536,11 @@ export class ProjectIndex {
     }
     const hash = key.lastIndexOf('#');
     return this.ensureDerived().usages.get(componentKey(canonicalModule(key.slice(0, hash)), key.slice(hash + 1))) ?? [];
+  }
+
+  /** Components passed as prop values in `file` (`ItemSeparatorComponent={Sep}`), resolved. */
+  referencesIn(file: string): UsageSite[] {
+    return this.ensureDerived().references.get(file) ?? [];
   }
 
   /** Every external (package) component used anywhere, sorted by name. */
@@ -403,8 +553,8 @@ export class ProjectIndex {
   /** Local components plus their usages. */
   localComponentEntries(): ComponentEntry[] {
     return this.allComponents().map((def) => ({
-      key: componentKey(def.file, def.name),
-      origin: { kind: 'local', key: componentKey(def.file, def.name), file: def.file, name: def.name },
+      key: componentKey(def.file, componentId(def)),
+      origin: { kind: 'local', key: componentKey(def.file, componentId(def)), file: def.file, name: def.name },
       def,
       usages: this.usagesOfComponent(def),
     }));
@@ -416,7 +566,7 @@ export class ProjectIndex {
     const out: ComponentDef[] = [];
     for (const fa of this.files.values()) {
       if (fa.file === def.file || canonicalModule(fa.file) !== canon) continue;
-      const c = fa.components.find((x) => x.name === def.name);
+      const c = fa.components.find((x) => componentId(x) === componentId(def));
       if (c) out.push(c);
     }
     return out;
@@ -426,8 +576,9 @@ export class ProjectIndex {
   renderTree(def: ComponentDef): RenderNode[] {
     const fa = this.files.get(def.file);
     if (!fa) return [];
-    const mine = fa.jsx.filter((u) => u.enclosing === def.name);
-    return this.buildTree(fa.file, mine, (u) => u.parent === -1 || fa.jsx[u.parent]?.enclosing !== def.name);
+    const id = componentId(def);
+    const mine = fa.jsx.filter((u) => enclosingIdOf(u) === id);
+    return this.buildTree(fa.file, mine, (u) => u.parent === -1 || enclosingIdOf(fa.jsx[u.parent] ?? {}) !== id);
   }
 
   /** Children of a JSX usage, as a render tree. */
@@ -488,13 +639,20 @@ export class ProjectIndex {
   /**
    * Analyze a `_layout` file: which navigator it renders and the navigator's JSX configuration.
    *
-   * The navigator is usually rendered directly in the layout, but it may also
-   * live in a local component the layout renders (e.g. `<AppTabs />` from
-   * `components/app-tabs.tsx`). We follow local components up to two levels deep.
+   * We start from the component the layout default-exports (following
+   * re-exports such as `export { default } from '@/layouts/Root'`). The
+   * navigator is usually rendered directly there, but it may also live in a
+   * local component it renders (e.g. `<AppTabs />` from
+   * `components/app-tabs.tsx`); we follow local components up to two levels
+   * deep. A real navigator (Stack, Tabs, NativeTabs, Drawer, or a custom one
+   * such as `JsStack`) wins over a `<Slot />` rendered on another code path.
    */
   layoutInfo(layoutFile: string): LayoutInfo {
     const info: LayoutInfo = { file: layoutFile, navigator: 'None', config: [] };
-    const found = this.findNavigator(layoutFile, 0, new Set());
+    const def = this.defaultExportComponent(layoutFile);
+    const found = def
+      ? this.findNavigator(def.file, def, 0, new Set())
+      : this.findNavigator(layoutFile, undefined, 0, new Set());
     if (!found) return info;
     const { file: navFile, index: navIndex, navigator } = found;
     const fa = this.files.get(navFile)!;
@@ -511,7 +669,8 @@ export class ProjectIndex {
         .map((u) => {
           const node: NavigatorConfigNode = { file: navFile, usage: u, origin: this.resolveUsage(navFile, u), children: build(u.index) };
           const name = u.props.name;
-          if (typeof name === 'string' && routeDir) {
+          // JSX inside props (`screenOptions={{ tabBarIcon: () => <Icon name="x"/> }}`) is not a screen.
+          if (typeof name === 'string' && routeDir && u.viaProp === undefined) {
             node.target = resolveRouteName(routeDir, name);
           }
           return node;
@@ -520,36 +679,50 @@ export class ProjectIndex {
     return info;
   }
 
+  /**
+   * Find the best navigator rendered by `def` (or anywhere in `file` when
+   * `def` is undefined). Rank: built-in navigators, then custom ones, then Slot.
+   */
   private findNavigator(
     file: string,
+    def: ComponentDef | undefined,
     depth: number,
     seen: Set<string>,
-  ): { file: string; index: number; navigator: NavigatorKind } | undefined {
+  ): { file: string; index: number; navigator: NavigatorKind; rank: number } | undefined {
     const fa = this.files.get(file);
-    if (!fa || seen.has(file)) return undefined;
-    seen.add(file);
-    for (const u of fa.jsx) {
+    const key = componentKey(file, def ? componentId(def) : '*');
+    if (!fa || seen.has(key)) return undefined;
+    seen.add(key);
+    const id = def ? componentId(def) : undefined;
+    const mine = def ? fa.jsx.filter((u) => enclosingIdOf(u) === id) : fa.jsx;
+
+    let best: { file: string; index: number; navigator: NavigatorKind; rank: number } | undefined;
+    const offer = (c: NonNullable<typeof best>): void => {
+      if (!best || c.rank < best.rank) best = c;
+    };
+    for (const u of mine) {
       const o = this.resolveUsage(file, u);
       if (o.kind === 'external' && o.package.startsWith('expo-router') && /^(Stack|Tabs|NativeTabs|Drawer|Slot)$/.test(o.name)) {
-        return { file, index: u.index, navigator: o.name as NavigatorKind };
+        offer({ file, index: u.index, navigator: o.name as NavigatorKind, rank: o.name === 'Slot' ? 2 : 0 });
+        if (best?.rank === 0) return best;
+      } else if (!u.tag.includes('.') && /(Stack|Tabs|Drawer|Navigator)$/.test(u.tag)) {
+        // Custom navigators, e.g. `const JsStack = withLayoutContext(...)`.
+        offer({ file, index: u.index, navigator: 'Custom', rank: 1 });
       }
     }
     // Follow local components rendered here (e.g. <AppTabs/>).
     if (depth < 2) {
-      for (const u of fa.jsx) {
+      for (const u of mine) {
         const o = this.resolveUsage(file, u);
-        if (o.kind === 'local' && o.file !== file) {
-          const r = this.findNavigator(o.file, depth + 1, seen);
-          if (r) return r;
-        }
+        if (o.kind !== 'local') continue;
+        const child = this.findComponentByKey(o.key);
+        if (!child || (def && child === def)) continue;
+        const r = this.findNavigator(child.file, child, depth + 1, seen);
+        if (r) offer(r);
+        if (best?.rank === 0) return best;
       }
     }
-    if (depth === 0) {
-      // Custom navigators, e.g. `const JsStack = withLayoutContext(...)`.
-      const u = fa.jsx.find((x) => !x.tag.includes('.') && /(Stack|Tabs|Drawer|Navigator)$/.test(x.tag));
-      if (u) return { file, index: u.index, navigator: 'Custom' };
-    }
-    return undefined;
+    return best;
   }
 
   /** Find the route-tree node for an absolute folder path. */

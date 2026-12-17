@@ -7,14 +7,20 @@ import type { ProjectService } from '../projectService';
 import { ComponentEntryNode, InfoNode, MapNode, PackageNode, routeNodeFor, SectionNode } from './nodes';
 
 /** Shared plumbing: caching roots, change events, status messages. */
-abstract class BaseProvider implements vscode.TreeDataProvider<MapNode> {
+abstract class BaseProvider implements vscode.TreeDataProvider<MapNode>, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<MapNode | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
   protected roots: MapNode[] | undefined;
   view: vscode.TreeView<MapNode> | undefined;
+  private readonly subscription: vscode.Disposable;
 
   constructor(protected readonly service: ProjectService) {
-    service.onDidChange(() => this.refresh());
+    this.subscription = service.onDidChange(() => this.refresh());
+  }
+
+  dispose(): void {
+    this.subscription.dispose();
+    this.emitter.dispose();
   }
 
   refresh(): void {

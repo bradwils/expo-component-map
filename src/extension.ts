@@ -6,7 +6,7 @@
  * tree views in `views/`.
  */
 import * as vscode from 'vscode';
-import type { Origin } from './analyzer';
+import { componentId, componentKey, type Origin } from './analyzer';
 import { MapPanel } from './mapPanel';
 import { ProjectService } from './projectService';
 import { OPEN_COMMAND } from './views/common';
@@ -37,7 +37,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
 
   const map = new MapPanel(context.extensionUri, service);
 
-  context.subscriptions.push(service, routesView, componentsView, map);
+  context.subscriptions.push(service, routes, components, routesView, componentsView, map);
 
   // Index in the background; the views show "Indexing…" meanwhile.
   void service.reindex();
@@ -87,7 +87,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
         void vscode.window.showInformationMessage(`Expo Map: “${name}” is not a component Expo Map can trace.`);
         return undefined;
       }
-      origin = { kind: 'local', key: `${pick.file}#${pick.name}`, file: pick.file, name: pick.name };
+      origin = { kind: 'local', key: componentKey(pick.file, componentId(pick)), file: pick.file, name: pick.name };
     }
 
     map.focus(origin.key);

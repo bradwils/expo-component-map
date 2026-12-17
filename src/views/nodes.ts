@@ -8,7 +8,9 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
+  componentId,
   componentKey,
+  enclosingIdOf,
   type ComponentDef,
   type ComponentEntry,
   type LayoutInfo,
@@ -72,10 +74,10 @@ export class ComponentRefNode extends MapNode {
     private readonly ancestry: string[],
     private readonly role: string,
   ) {
-    super(`${parent.id}/ref:${componentKey(def.file, def.name)}`, parent);
+    super(`${parent.id}/ref:${componentKey(def.file, componentId(def))}`, parent);
   }
   private get key(): string {
-    return componentKey(this.def.file, this.def.name);
+    return componentKey(this.def.file, componentId(this.def));
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const recursive = this.ancestry.includes(this.key);
@@ -107,7 +109,7 @@ export class JsxNode extends MapNode {
   }
   private localDef(index: ProjectIndex): ComponentDef | undefined {
     const o = this.node.origin;
-    return o.kind === 'local' ? index.findComponent(o.file, o.name) : undefined;
+    return o.kind === 'local' ? index.findComponentByKey(o.key) : undefined;
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const expandable = this.node.children.length > 0 || !!this.localDef(index);
@@ -141,7 +143,8 @@ export class RouteDirNode extends MapNode {
     readonly route: RouteNode,
     parentId: string,
   ) {
-    super(`${parentId}/${route.segment}`, parent);
+    // Kind-prefixed: `docs.tsx` and a sibling `docs/` folder must not share an id.
+    super(`${parentId}/d:${route.segment}`, parent);
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const isRoot = !this.parent;
@@ -184,7 +187,7 @@ export class RouteFileNode extends MapNode {
     readonly route: RouteNode,
     parentId: string,
   ) {
-    super(`${parentId}/${route.segment}`, parent);
+    super(`${parentId}/f:${route.segment}`, parent);
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const r = this.route;
@@ -224,7 +227,7 @@ export class LayoutNode extends MapNode {
     readonly route: RouteNode,
     parentId: string,
   ) {
-    super(`${parentId}/${route.segment}`, parent);
+    super(`${parentId}/l:${route.segment}`, parent);
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const info = index.layoutInfo(this.route.path);
@@ -259,7 +262,7 @@ export class NavigatorNode extends MapNode {
     const u = this.info.navigatorUsage!;
     const item = jsxTreeItem(index, this.info.navigatorFile!, u, this.info.navigatorOrigin!, this.info.config.length > 0);
     item.collapsibleState = this.info.config.length > 0 ? Expanded : None;
-    const count = this.info.config.filter((c) => typeof c.usage.props.name === 'string').length;
+    const count = this.info.config.filter((c) => typeof c.usage.props.name === 'string' && c.usage.viaProp === undefined).length;
     item.description = `${count} screen${count === 1 ? '' : 's'} configured · ${originLabel(index, this.info.navigatorOrigin!)}`;
     item.contextValue = 'navigator';
     return this.done(item);
@@ -282,7 +285,7 @@ export class ConfigNode extends MapNode {
     const name = usage.props.name;
     const hasChildren = children.length > 0 || !!target;
     const item = jsxTreeItem(index, this.cfg.file, usage, origin, hasChildren);
-    if (typeof name === 'string') {
+    if (typeof name === 'string' && usage.viaProp === undefined) {
       const rest = { ...usage.props };
       delete rest.name;
       const restText = formatProps(rest, 50);
@@ -408,13 +411,14 @@ export class RendersGroupNode extends MapNode {
   item(index: ProjectIndex): vscode.TreeItem {
     const tree = index.renderTree(this.def);
     const item = new vscode.TreeItem('Renders', tree.length ? Collapsed : None);
-    const count = index.getFile(this.def.file)?.jsx.filter((u) => u.enclosing === this.def.name).length ?? 0;
+    const id = componentId(this.def);
+    const count = index.getFile(this.def.file)?.jsx.filter((u) => enclosingIdOf(u) === id).length ?? 0;
     item.description = count ? `${count} element${count === 1 ? '' : 's'}` : 'nothing';
     item.iconPath = new vscode.ThemeIcon('list-tree');
     return this.done(item);
   }
   children(index: ProjectIndex): MapNode[] {
-    const anc = [componentKey(this.def.file, this.def.name)];
+    const anc = [componentKey(this.def.file, componentId(this.def))];
     return index.renderTree(this.def).map((n) => new JsxNode(this, n, anc));
   }
 }
@@ -443,16 +447,24 @@ export class UsageSiteNode extends MapNode {
     parent: MapNode,
     private readonly site: UsageSite,
   ) {
-    super(`${parent.id}/u:${usageId(site.file, site.usage)}`, parent);
+    const ref = site.kind === 'reference' ? `:ref@${site.usage.pos.line}:${site.usage.pos.col}` : '';
+    super(`${parent.id}/u:${usageId(site.file, site.usage)}${ref}`, parent);
   }
   item(index: ProjectIndex): vscode.TreeItem {
     const { file, usage } = this.site;
     const item = new vscode.TreeItem(`${relPath(index, file)}:${usage.pos.line + 1}`, None);
     const where = usage.enclosing ? `in ${usage.enclosing}` : '';
     const parentTag = usage.parent >= 0 ? index.getFile(file)?.jsx[usage.parent]?.tag : undefined;
-    item.description = [where, parentTag ? `inside <${parentTag}>` : '', `<${usage.tag}${formatProps(usage.props, 40) ? ' ' + formatProps(usage.props, 40) : ''}>`]
-      .filter(Boolean)
-      .join(' · ');
+    if (this.site.kind === 'reference') {
+      // `ItemSeparatorComponent={Sep}`: passed to another component, not rendered as <Sep/> here.
+      item.description = [where, `passed as ${this.site.prop}={${usage.tag}}${parentTag ? ` to <${parentTag}>` : ''}`]
+        .filter(Boolean)
+        .join(' · ');
+    } else {
+      item.description = [where, parentTag ? `inside <${parentTag}>` : '', `<${usage.tag}${formatProps(usage.props, 40) ? ' ' + formatProps(usage.props, 40) : ''}>`]
+        .filter(Boolean)
+        .join(' · ');
+    }
     item.iconPath = new vscode.ThemeIcon('location');
     item.command = openCommand(file, usage.pos);
     item.tooltip = `${relPath(index, file)}:${usage.pos.line + 1}:${usage.pos.col + 1}`;

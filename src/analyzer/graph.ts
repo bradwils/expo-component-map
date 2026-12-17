@@ -5,6 +5,7 @@
  *   _layout             --navigatorChild--> route a Trigger/Screen `name` points to
  *   route / layout file --uses--> the component it default-exports ("screen")
  *   component           --renders--> component / external package component
+ *                        (`meta.reference`/`meta.prop` when passed as a prop: `ItemSeparatorComponent={Sep}`)
  *   _layout             --config--> navigator element (`<NativeTabs>`, kind `navigator`)
  *   navigator / element --config--> its JSX children (`NativeTabs.Trigger`, `…Icon`, kind `element`)
  *   element             --opens--> the route a `name="…"` prop points to
@@ -13,7 +14,7 @@
  * Pure Node: no `vscode` import.
  */
 import * as path from 'path';
-import type { JsxUsage, Origin, PropValue, RouteNode } from './model';
+import { componentId, componentKey, enclosingIdOf, type JsxUsage, type Origin, type PropValue, type RouteNode } from './model';
 import type { GraphEdge, GraphEdgeKind, GraphNode, ProjectGraph } from './graphTypes';
 import type { ProjectIndex } from './project';
 
@@ -66,7 +67,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
   // ---- Local components
   for (const def of index.allComponents()) {
     addNode({
-      id: `${def.file}#${def.name}`,
+      id: componentKey(def.file, componentId(def)),
       kind: 'component',
       label: def.name,
       file: def.file,
@@ -92,7 +93,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
     if (!isFolder) {
       const screen = index.defaultExportComponent(n.path);
       if (screen) {
-        const sid = `${screen.file}#${screen.name}`;
+        const sid = componentKey(screen.file, componentId(screen));
         addNode({
           id: sid,
           kind: 'screen',
@@ -124,7 +125,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
           meta: {
             navigator: info.navigator,
             relativePath: rel(info.navigatorFile),
-            ...(nu.enclosing ? { hostComponent: `${info.navigatorFile}#${nu.enclosing}` } : {}),
+            ...(nu.enclosing ? { hostComponent: componentKey(info.navigatorFile, enclosingIdOf(nu)!) } : {}),
             ...(info.navigatorOrigin ? { originKey: info.navigatorOrigin.key } : {}),
             ...propsMeta(nu),
           },
@@ -168,7 +169,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
       if (!u.enclosing) continue;
       const origin = index.resolveUsage(fa.file, u);
       if (origin.kind === 'intrinsic' || origin.kind === 'unknown') continue;
-      const from = `${fa.file}#${u.enclosing}`;
+      const from = componentKey(fa.file, enclosingIdOf(u)!);
       if (!nodes.has(from)) continue;
       if (origin.kind === 'external') {
         addNode({ id: origin.key, kind: 'external', label: origin.name, meta: { package: origin.package } });
@@ -176,6 +177,20 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
         continue;
       }
       addEdge(from, origin.key, 'renders');
+    }
+    // Components passed by reference (`component={X}`, `ItemSeparatorComponent={Sep}`) are rendered by
+    // the receiving component, but for a map they belong to the component that wires them up.
+    for (const site of index.referencesIn(fa.file)) {
+      const { usage, origin } = site;
+      if (!usage.enclosing) continue;
+      const from = componentKey(fa.file, enclosingIdOf(usage)!);
+      if (!nodes.has(from)) continue;
+      if (origin.kind === 'external') {
+        addNode({ id: origin.key, kind: 'external', label: origin.name, meta: { package: origin.package } });
+      } else if (!nodes.has(origin.key)) {
+        continue;
+      }
+      addEdge(from, origin.key, 'renders', { reference: true, prop: site.prop ?? '' });
     }
   }
 

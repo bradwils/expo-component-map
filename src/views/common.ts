@@ -83,8 +83,9 @@ export function jsxTreeItem(
   collapsible: boolean,
   extraDescription = '',
 ): vscode.TreeItem {
+  // JSX written inside a prop (`options={{ headerRight: () => <Btn/> }}`) is labelled with the prop path.
   const item = new vscode.TreeItem(
-    `<${usage.tag}>`,
+    usage.viaProp !== undefined ? `${usage.viaProp} → <${usage.tag}>` : `<${usage.tag}>`,
     collapsible ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
   );
   const props = formatProps(usage.props);

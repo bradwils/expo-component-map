@@ -33,7 +33,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
   routes.view = routesView;
   components.view = componentsView;
 
-  context.subscriptions.push(service, routesView, componentsView);
+  context.subscriptions.push(service, routes, components, routesView, componentsView);
 
   // Index in the background; the views show "Indexing…" meanwhile.
   void service.reindex();

@@ -105,6 +105,9 @@ export class MapPanel implements vscode.Disposable {
         });
         break;
       }
+      case 'command':
+        if (m.id === 'expoMap.openInspector') void vscode.commands.executeCommand(String(m.id));
+        break;
       case 'rendered':
         this.lastRender = { mode: String(m.mode), nodeCount: Number(m.nodeCount), edgeCount: Number(m.edgeCount) };
         this.renderEmitter.fire(this.lastRender);

@@ -8,3 +8,5 @@
 !README.md
 !LICENSE
 !CHANGELOG.md
+!dist/inspector.js
+!dist/inspectorView.js

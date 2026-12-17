@@ -6,7 +6,8 @@
  * tree views in `views/`.
  */
 import * as vscode from 'vscode';
-import type { Origin } from './analyzer';
+import { componentKey, type Origin } from './analyzer';
+import { InspectorPanel } from './live/inspectorPanel';
 import { MapPanel } from './mapPanel';
 import { ProjectService } from './projectService';
 import { OPEN_COMMAND } from './views/common';
@@ -20,6 +21,7 @@ export interface ExpoMapApi {
   components: ComponentsProvider;
   componentsView: vscode.TreeView<MapNode>;
   map: MapPanel;
+  inspector: InspectorPanel;
   showWhereUsed(editor?: vscode.TextEditor): Promise<Origin | undefined>;
 }
 
@@ -37,7 +39,18 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
 
   const map = new MapPanel(context.extensionUri, service);
 
-  context.subscriptions.push(service, routesView, componentsView, map);
+  // Screen Inspector (live web). Selecting a component there focuses it in the Map / Components view.
+  const inspector = new InspectorPanel(context.extensionUri, service, (sel) => {
+    if (!sel.definedIn) return;
+    const origin: Origin = { kind: 'local', key: componentKey(sel.definedIn, sel.name), file: sel.definedIn, name: sel.name };
+    if (map.isOpen) map.focus(origin.key);
+    if (componentsView.visible) {
+      const node = components.focus(origin);
+      if (node) void componentsView.reveal(node, { select: true, focus: false, expand: 1 });
+    }
+  });
+
+  context.subscriptions.push(service, routesView, componentsView, map, inspector);
 
   // Index in the background; the views show "Indexing…" meanwhile.
   void service.reindex();
@@ -116,6 +129,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
     vscode.commands.registerCommand('expoMap.hideExternal', () => components.setShowExternal(false)),
     vscode.commands.registerCommand('expoMap.showWhereUsed', () => showWhereUsed()),
     vscode.commands.registerCommand('expoMap.openMap', () => map.show()),
+    vscode.commands.registerCommand('expoMap.openInspector', () => inspector.show()),
     // Selecting a component in the tree focuses it in the map (when the map is open).
     componentsView.onDidChangeSelection((e) => {
       const node = e.selection[0];
@@ -128,7 +142,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
     }),
   );
 
-  return { service, routes, components, componentsView, map, showWhereUsed };
+  return { service, routes, components, componentsView, map, inspector, showWhereUsed };
 }
 
 export function deactivate(): void {

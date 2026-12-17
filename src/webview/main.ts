@@ -108,6 +108,7 @@ document.body.innerHTML = `
   <button id="dir" title="Switch between top-down and left-to-right layout">↓</button>
   <button id="collapseAll" title="Back to the starting expansion">Reset</button>
   <button id="fit" title="Fit to screen (F)">Fit</button>
+  <button id="openInspector" title="Screen Inspector: see the running web app and which components draw each part">Screen Inspector</button>
 </div>
 <div id="main">
   <div id="cy" aria-label="Component map"></div>
@@ -705,6 +706,7 @@ $('modeFocus').onclick = () => {
   if (!state.focusId) searchInput.focus();
 };
 $('fit').onclick = () => fitView();
+$('openInspector').onclick = () => vscode.postMessage({ type: 'command', id: 'expoMap.openInspector' });
 $('dir').onclick = () => {
   state.dir = state.dir === 'TB' ? 'LR' : 'TB';
   cy.style(cyStyle());

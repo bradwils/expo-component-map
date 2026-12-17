@@ -14,5 +14,5 @@
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],
-  "exclude": ["node_modules", "test/fixtures", "src/webview"]
+  "exclude": ["node_modules", "test/fixtures", "src/webview", "src/inspector"]
 }

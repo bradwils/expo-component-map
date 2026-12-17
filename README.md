@@ -5,6 +5,8 @@ A VS Code extension that shows how an Expo Router app fits together:
 - **Routes**: the routes under `app/` (or `src/app/`), what each `_layout` renders (Stack, Tabs, NativeTabs, Drawer or Slot), and how that navigator is set up. For example, each `NativeTabs.Trigger name="index"` with its `Icon`, `Label` and `Badge` is linked to the route file it opens.
 - **Components**: every component in your project, what it renders, and every place it is used. You can also turn on package components such as `NativeTabs.Trigger`, `View` or `Link` to answer questions like "where is `NativeTabs.Trigger.Icon` used?".
 
+- **Map**: an interactive, pan-and-zoom picture of the same information (see [The Map](#the-map)).
+
 Click any row to jump to that file and line.
 
 The extension only reads your source files. It doesn't need Metro, a simulator or a running app.
@@ -36,6 +38,28 @@ npm run compile      # type-checks and bundles src/ into dist/extension.js
 
 `console.log` output and breakpoints in `src/` work in the first window (Debug Console).
 
+## The Map
+
+Run **Expo Map: Open Map** from the Command Palette, or click the hierarchy icon in the title bar of the Routes or Components view. The map opens in a panel beside your editor. Running the command again brings the same panel back.
+
+It has two modes (buttons in the toolbar):
+
+- **App structure** (the default). It starts at the root `_layout`, then shows the navigator it renders (`<Stack>`, `<NativeTabs>`, …), every `Stack.Screen` / `NativeTabs.Trigger`, and the `Icon`, `Label` and `Badge` inside each Trigger, with the props you passed (`sf="house.fill"`, `“Home”`). A dashed blue arrow goes from each Trigger or Screen to the route file it opens. That route node also stands for its screen component (`index.tsx · HomeScreen · /`), and its children are the components that screen renders. Routes that the navigator picks up without a Screen/Trigger of their own hang off the navigator with a dotted line. A shared component such as `Card` appears under every parent that renders it. Select one copy and the others get a faint outline.
+- **Focus component**. Type in the search box (or press `/`) and pick any component: your own, a package component such as `NativeTabs.Trigger.Icon`, a screen or a route. The map then shows who renders it, up to the route or layout that hosts it (above), and what it renders, two levels down (below). Choosing a component in the Components view, or running **Show Where Used**, also focuses it here if the map is open.
+
+| Action | How |
+| --- | --- |
+| Pan / zoom | Drag the background / scroll. **Fit** (or `F`) shows everything. |
+| Details | Click a node. The sidebar shows its kind, file and line, props, "Used in N" and "Renders N", with **Open file**, **Expand/Collapse** and **Focus** buttons. |
+| Open the source | Double-click a node, or click the file link in the sidebar. |
+| Expand / collapse | Click the small `+N` / `−` handle under a node, use the sidebar button, or press Enter. Big lists show the first 25 children and a "+ N more…" node. **Reset** goes back to the starting view. |
+| Hover | Shows the full name, file and line. |
+| Package components | **Package components** shows or hides everything that comes from a package. **Hide RN primitives** (on by default) hides `View`, `Text`, `Pressable`, `ScrollView` and the like. Navigator items such as `NativeTabs.Trigger.Icon` are always shown in App structure. |
+| Follow editor | On by default. The nodes for the file in the active editor are highlighted and the map gently scrolls to them, expanding the tree if needed. |
+| Layout direction | **↓ / →** switches between top-down and left-to-right. |
+
+The map updates by itself about half a second after the index changes (when you save a file), and keeps your zoom, expansion and selection. It is drawn with [cytoscape.js](https://js.cytoscape.org/) and the dagre layout, bundled into `dist/webview.js` (about 530 KB minified; nothing is loaded from the internet). Colours come from your VS Code theme. At most 400 nodes are drawn at once and collapsed parts of the tree are never computed, so it stays responsive on large apps.
+
 ### Things to try
 
 | Action | How |
@@ -45,6 +69,7 @@ npm run compile      # type-checks and bundles src/ into dist/extension.js
 | Filter | Click the filter button and type part of a name, file path or package. The clear button resets it. |
 | See what a screen renders | Routes → a route file → its screen component → expand. Local components can be expanded further into their own render trees. |
 | Re-index everything | Click the refresh button in either view. |
+| How is my tab bar built? | **Expo Map: Open Map**. Follow `(tabs)/_layout.tsx` → `<NativeTabs>` → each `<NativeTabs.Trigger>` with its Icon/Label/Badge and the screen it opens. |
 
 ### Install it as a normal extension (.vsix)
 
@@ -69,7 +94,9 @@ npm run test:integration # launches your installed VS Code with the fixture app
   - `basic-app`: SDK 58 style. It uses `src/app`, `@/*` and `@/assets/*` aliases, NativeTabs rendered from a component, `NativeTabs.Trigger.Icon/Label/Badge`, barrels, memo/forwardRef/class components and platform files.
   - `legacy-app`: SDK 54 style. It uses `app/`, standalone `Icon`/`Label`/`Badge` and `baseUrl`.
   - `no-router`: a project with no Expo Router folder.
-- **Integration test** (`test/integration/`) uses `@vscode/test-electron` to start the VS Code that is already installed at `/Applications/Visual Studio Code.app` (nothing is downloaded). It opens `basic-app` and checks that both views return the expected nodes, that "Show Where Used" works, and that creating or deleting a file updates the views. It uses its own profile in `.vscode-test/`, so it runs even while your normal VS Code is open. A VS Code window appears briefly. Set `VSCODE_EXECUTABLE` to use a different VS Code binary.
+- **Map unit tests** (`test/unit/map.test.ts`) cover `src/map/derive.ts`: the App structure tree (NativeTabs Triggers under the `(tabs)` layout, implicit routes, nested layouts), the toggles, expansion limits and the Focus neighbourhood.
+- **Screenshots**: `npm run screenshots` indexes `../sandbox-app`, loads `test/visual/map-harness.html` (the real `dist/webview.js` outside VS Code) in headless Google Chrome through `playwright-core`, and saves PNGs to `../screenshots/`. Pass another folder with `node out/test/visual/screenshot.js /path/to/app`. Set `CHROME_PATH` if Chrome is not in `/Applications`.
+- **Integration test** (`test/integration/`) uses `@vscode/test-electron` to start the VS Code that is already installed at `/Applications/Visual Studio Code.app` (nothing is downloaded). It opens `basic-app` and checks that both views return the expected nodes, that "Show Where Used" works, that the Map panel opens and its webview reports back a drawing with nodes (also in Focus mode), and that creating or deleting a file updates the views. It uses its own profile in `.vscode-test/`, so it runs even while your normal VS Code is open. A VS Code window appears briefly. Set `VSCODE_EXECUTABLE` to use a different VS Code binary.
 
 ---
 
@@ -79,6 +106,9 @@ npm run test:integration # launches your installed VS Code with the fixture app
 src/
   extension.ts          entry point: creates views, registers commands
   projectService.ts     picks the workspace folder, background indexing, debounced file watcher
+  mapPanel.ts           the Map WebviewPanel: sends buildGraph() output to the webview, opens files it asks for
+  map/derive.ts         pure: App structure tree, Focus neighbourhood, search (shared by tests and the webview)
+  webview/main.ts       runs inside the webview: cytoscape + dagre drawing, toolbar, sidebar (own tsconfig with DOM types)
   views/
     providers.ts        RoutesProvider + ComponentsProvider (vscode.TreeDataProvider)
     nodes.ts            one class per kind of tree row (route, layout, JSX element, usage…)
@@ -89,7 +119,8 @@ src/
     resolver.ts         module resolution: relative, tsconfig paths/baseUrl, index files, .ios/.android/.native/.web
     routes.ts           Expo Router file conventions → route tree
     project.ts          ProjectIndex: cross-file resolution, where-used, layouts/navigators, render trees
-    graph.ts            buildGraph(index): JSON-serializable nodes/edges for a future visual map
+    graph.ts            buildGraph(index): JSON-serializable nodes/edges (routes, layouts, navigator items, components) for the Map
+    graphTypes.ts       the graph's types, free of Node imports so the webview can use them
     index.ts            public exports
 ```
 
@@ -99,6 +130,8 @@ src/
 4. **Updates.** A file watcher queues changed files and re-parses only those after 250 ms of quiet. Cross-file data is rebuilt lazily the next time a view needs it. Ignored folders: `node_modules`, `.expo` and `.git` anywhere, plus `ios`, `android`, `dist`, `build`, `web-build`, `coverage` and `out` at the workspace root.
 
 ## Known limitations (v1)
+
+- Map: the layout is recomputed from scratch on every expand/collapse or refresh, so nodes can shift (the node you clicked stays put). It is a static picture of your source, not of the running app.
 
 - Static analysis only. Components rendered through variables, maps of components or `React.createElement` aren't traced, and neither are props like `tabBarIcon={() => …}` beyond the JSX written inline.
 - Compound local components (`<Card.Header>` where `Card.Header = …` is assigned) show as unresolved.

@@ -9,7 +9,29 @@ A VS Code extension that shows how an Expo Router app fits together:
 
 Click any row to jump to that file and line.
 
-The extension only reads your source files. It doesn't need Metro, a simulator or a running app.
+The Routes, Components and Map views only read your source files, so they don't need Metro, a simulator or a running app. The optional **Screen Inspector** (see [Screen Inspector (web)](#screen-inspector-web)) connects to your running Expo web dev server.
+
+## Install
+
+1. Download the latest `expo-component-map-*.vsix` from the [Releases page](https://github.com/bradwils/expo-component-map/releases/latest).
+2. Install it with one of these:
+   - **In VS Code:** open the Extensions view (`Cmd+Shift+X` / `Ctrl+Shift+X`), click the `…` menu at the top, choose **Install from VSIX…** and pick the file.
+   - **From a terminal:**
+     ```bash
+     code --install-extension expo-component-map-0.3.0.vsix
+     ```
+     (On macOS, if `code` isn't found, run **Shell Command: Install 'code' command in PATH** from the Command Palette first.)
+3. Open your Expo project folder in VS Code and click the **Expo Map** icon in the Activity Bar.
+
+Useful commands (Command Palette, `Cmd+Shift+P` / `Ctrl+Shift+P`):
+
+- **Expo Map: Open Map**: the interactive graph.
+- **Expo Map: Show Where Used**: right-click a component name in the editor.
+- **Expo Map: Open Screen Inspector**: run `npx expo start --web` in your project first, then hover over your app to see which component and file draws each part.
+
+To update, install a newer `.vsix` the same way. To remove it, uninstall it from the Extensions view.
+
+> The development setup below mentions a `../sandbox-app` test project. It isn't part of this repository: use **"Run Extension (choose a project folder…)"** to point it at any Expo project.
 
 ---
 
@@ -84,8 +106,8 @@ The map updates by itself about half a second after the index changes (when you 
 ### Install it as a normal extension (.vsix)
 
 ```bash
-npx @vscode/vsce package           # creates expo-component-map-0.1.0.vsix
-code --install-extension expo-component-map-0.1.0.vsix
+npx @vscode/vsce package           # creates expo-component-map-<version>.vsix
+code --install-extension expo-component-map-0.3.0.vsix
 ```
 
 You can also install it from VS Code: in the Extensions view, open the `…` menu, choose **Install from VSIX…**, and pick the file. To remove it, uninstall it from the Extensions view.

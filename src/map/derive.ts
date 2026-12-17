@@ -18,9 +18,11 @@ export interface MapOptions {
   showExternal: boolean;
   /** Hide react-native / react primitives (View, Text, Pressable, Fragment, …). */
   hidePrimitives: boolean;
+  /** In App structure, hide routes directly under app/ that have nothing under them (stubs). */
+  hideRootStubs: boolean;
 }
 
-export const DEFAULT_OPTIONS: MapOptions = { showExternal: true, hidePrimitives: true };
+export const DEFAULT_OPTIONS: MapOptions = { showExternal: true, hidePrimitives: true, hideRootStubs: false };
 
 /** `folder` = a route folder without its own layout; `more` = "N more…" placeholder. */
 export type ViewKind = GraphNodeKind | 'folder' | 'more';
@@ -306,21 +308,39 @@ export class StructureTree {
     }
   }
 
+  /** The app/ folder itself (its routes are the "root level" of the App structure). */
+  private appRootId(): string | undefined {
+    return this.gi.graph.appDir ? `route:${this.gi.graph.appDir}` : undefined;
+  }
+
   /** Routes in a folder that `declared` does not already cover (subfolders without a layout are flattened). */
-  private folderChildren(parent: TreeNode, folderId: string, declared: Set<string>, edge: ViewEdgeKind = 'child', prefix = ''): TreeNode[] {
+  private folderChildren(
+    parent: TreeNode,
+    folderId: string,
+    declared: Set<string>,
+    edge: ViewEdgeKind = 'child',
+    prefix = '',
+    rootLevel = folderId === this.appRootId(),
+  ): TreeNode[] {
     const out: TreeNode[] = [];
+    // With hideRootStubs, a root-level route with nothing under it is left out.
+    const keep = (n: TreeNode): boolean => !(rootLevel && this.opts.hideRootStubs && this.children(n).length === 0);
     for (const e of this.gi.out(folderId, 'routeChild')) {
       const c = this.gi.nodes.get(e.to);
       if (!c || HIDDEN_ROUTE_KINDS.has(String(c.meta?.routeKind))) continue;
       if (!c.file) {
         const layout = this.layoutOf(c.id);
         if (layout) {
-          if (!declared.has(layout)) out.push(this.make(parent, layout, edge));
+          if (!declared.has(layout)) {
+            const n = this.make(parent, layout, edge);
+            if (keep(n)) out.push(n);
+          }
         } else {
-          out.push(...this.folderChildren(parent, c.id, declared, edge, `${prefix}${c.label}`));
+          out.push(...this.folderChildren(parent, c.id, declared, edge, `${prefix}${c.label}`, rootLevel));
         }
       } else if (!declared.has(c.id)) {
-        out.push(this.make(parent, c.id, edge, prefix ? { label: `${prefix}${describe(this.gi, c).label}` } : undefined));
+        const n = this.make(parent, c.id, edge, prefix ? { label: `${prefix}${describe(this.gi, c).label}` } : undefined);
+        if (keep(n)) out.push(n);
       }
     }
     return out;

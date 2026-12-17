@@ -103,6 +103,7 @@ document.body.innerHTML = `
   </div>
   <label title="Show components from packages such as expo-router or expo-image"><input type="checkbox" id="optExternal" /> Package components</label>
   <label title="Hide View, Text, Pressable, ScrollView and other react-native building blocks"><input type="checkbox" id="optPrimitives" /> Hide RN primitives</label>
+  <label title="App structure: hide routes directly under app/ that have nothing under them"><input type="checkbox" id="optStubs" /> Hide root stubs</label>
   <label title="Highlight the file in the active editor"><input type="checkbox" id="optFollow" /> Follow editor</label>
   <span class="spacer"></span>
   <button id="dir" title="Switch between top-down and left-to-right layout">↓</button>
@@ -277,11 +278,38 @@ function cyStyle(): cytoscape.StylesheetJson {
 const cy = cytoscape({
   container: $('cy'),
   style: cyStyle(),
-  wheelSensitivity: 0.25,
+  // Zoom comes from the wheel handler below, so trackpads can pan with two fingers.
+  userZoomingEnabled: false,
   minZoom: 0.08,
   maxZoom: 3,
   boxSelectionEnabled: false,
 });
+
+// Trackpad / wheel: two-finger scroll pans, pinch (which arrives as ctrl+wheel) zooms around the pointer.
+// Shift+wheel pans sideways for a mouse wheel. Dragging the background still pans as before.
+const cyEl = $('cy');
+cyEl.addEventListener(
+  'wheel',
+  (e: WheelEvent) => {
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? cy.height() : 1;
+    if (e.ctrlKey || e.metaKey) {
+      const rect = cyEl.getBoundingClientRect();
+      const factor = Math.pow(10, (-(e.deltaY * unit) / 100) * 0.25);
+      const level = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor));
+      cy.zoom({ level, renderedPosition: { x: e.clientX - rect.left, y: e.clientY - rect.top } });
+      return;
+    }
+    let dx = e.deltaX * unit;
+    let dy = e.deltaY * unit;
+    if (e.shiftKey && dx === 0) {
+      dx = dy;
+      dy = 0;
+    }
+    cy.panBy({ x: -dx, y: -dy });
+  },
+  { passive: false },
+);
 
 const measureCtx = document.createElement('canvas').getContext('2d')!;
 function truncate(s: string, max = 42): string {
@@ -570,7 +598,7 @@ function showDetails(viewId: string): void {
       ${state.mode === 'structure' && d.childCount ? `<button id="dToggle" class="secondary">${d.expanded ? 'Collapse' : `Expand (${d.childCount})`}</button>` : ''}
       ${!(state.mode === 'focus' && state.focusId === focusTarget) ? `<button id="dFocus" class="secondary" title="Show where ${esc(focusLabel)} is used and what it renders">Focus ${esc(truncate(focusLabel, 28))}</button>` : ''}
     </div>
-    <div class="d-hint">Double-click a node to open it · drag to pan · scroll to zoom</div>`;
+    <div class="d-hint">Double-click a node to open it · drag or two-finger scroll to pan · pinch or ctrl+scroll to zoom</div>`;
   details.hidden = false;
   const open = (): void => openRef(d.ref);
   $('dClose').onclick = () => {
@@ -691,6 +719,7 @@ function updateToolbar(): void {
   $<HTMLInputElement>('optExternal').checked = state.opts.showExternal;
   $<HTMLInputElement>('optPrimitives').checked = state.opts.hidePrimitives;
   $<HTMLInputElement>('optPrimitives').disabled = !state.opts.showExternal;
+  $<HTMLInputElement>('optStubs').checked = state.opts.hideRootStubs;
   $<HTMLInputElement>('optFollow').checked = state.follow;
   $('dir').textContent = state.dir === 'TB' ? '↓' : '→';
   $('collapseAll').hidden = state.mode !== 'structure';
@@ -721,12 +750,14 @@ const onOption = (): void => {
   state.opts = {
     showExternal: $<HTMLInputElement>('optExternal').checked,
     hidePrimitives: $<HTMLInputElement>('optPrimitives').checked,
+    hideRootStubs: $<HTMLInputElement>('optStubs').checked,
   };
   if (state.gi) state.tree = new StructureTree(state.gi, state.opts);
   render();
 };
 $('optExternal').onchange = onOption;
 $('optPrimitives').onchange = onOption;
+$('optStubs').onchange = onOption;
 $('optFollow').onchange = () => {
   state.follow = $<HTMLInputElement>('optFollow').checked;
   highlightActiveFile(true);

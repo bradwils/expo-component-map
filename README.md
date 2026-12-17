@@ -81,7 +81,7 @@ It has two modes (buttons in the toolbar):
 
 | Action | How |
 | --- | --- |
-| Pan / zoom | Drag the background / scroll. **Fit** (or `F`) shows everything. |
+| Pan / zoom | Drag the background, or two-finger scroll on a trackpad (Shift+wheel pans sideways). Pinch, or ctrl+scroll, zooms around the pointer. **Fit** (or `F`) shows everything. |
 | Details | Click a node. The sidebar shows its kind, file and line, props, "Used in N" and "Renders N", with **Open file**, **Expand/Collapse** and **Focus** buttons. |
 | Open the source | Double-click a node, or click the file link in the sidebar. |
 | Expand / collapse | Click the small `+N` / `−` handle under a node, use the sidebar button, or press Enter. Big lists show the first 25 children and a "+ N more…" node. **Reset** goes back to the starting view. |

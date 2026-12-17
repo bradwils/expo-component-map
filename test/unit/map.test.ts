@@ -117,14 +117,34 @@ test('primitive and package toggles filter rendered components', async () => {
     const tree = new StructureTree(gi, opts);
     return tree.children(homeRoute(tree)).map((n) => n.label);
   };
-  const all = labels({ showExternal: true, hidePrimitives: false });
-  const noPrims = labels({ showExternal: true, hidePrimitives: true });
-  const local = labels({ showExternal: false, hidePrimitives: true });
+  const all = labels({ showExternal: true, hidePrimitives: false, hideRootStubs: false });
+  const noPrims = labels({ showExternal: true, hidePrimitives: true, hideRootStubs: false });
+  const local = labels({ showExternal: false, hidePrimitives: true, hideRootStubs: false });
   assert.ok(all.includes('View') || all.includes('ScrollView') || all.includes('Text'), all.join());
   assert.ok(!noPrims.some((l) => ['View', 'ScrollView', 'Text'].includes(l)), noPrims.join());
   assert.ok(noPrims.includes('Link'), noPrims.join());
   assert.ok(!local.includes('Link'));
   assert.ok(local.includes('Card'));
+});
+
+test('hideRootStubs drops childless routes directly under app/ and keeps the others', async () => {
+  const off = await setup();
+  const on = await setup({ ...DEFAULT_OPTIONS, hideRootStubs: true });
+  const appDir = off.gi.graph.appDir!;
+  const isRootRoute = (gi: GraphIndex, n: TreeNode) => {
+    const file = gi.nodes.get(n.ref)?.file;
+    return n.kind === 'route' && !!file && path.dirname(file) === appDir;
+  };
+  const before = off.tree.find(() => true);
+  const after = new Set(on.tree.find(() => true).map((n) => n.id));
+  const rootRoutes = before.filter((n) => isRootRoute(off.gi, n));
+  const stubs = rootRoutes.filter((n) => off.tree.children(n).length === 0);
+  const kept = rootRoutes.filter((n) => off.tree.children(n).length > 0);
+  assert.ok(stubs.length > 0, 'fixture has childless root-level routes');
+  assert.ok(kept.length > 0, 'fixture has root-level routes with content');
+  for (const s of stubs) assert.ok(!after.has(s.id), `${s.id} should be hidden`);
+  for (const k of kept) assert.ok(after.has(k.id), `${k.id} should stay`);
+  assert.ok(after.size < before.length);
 });
 
 test('visibleTree honours expansion, per-parent limits and the node cap', async () => {

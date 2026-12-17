@@ -1,7 +1,8 @@
 # Everything not needed at runtime is excluded from the .vsix.
-# The bundle in dist/ already contains all code (including TypeScript).
+# The bundles in dist/ already contain all code (including TypeScript, cytoscape and dagre).
 **
 !dist/extension.js
+!dist/webview.js
 !media/**
 !package.json
 !README.md

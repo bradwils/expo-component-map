@@ -7,9 +7,10 @@
  */
 import * as vscode from 'vscode';
 import type { Origin } from './analyzer';
+import { MapPanel } from './mapPanel';
 import { ProjectService } from './projectService';
 import { OPEN_COMMAND } from './views/common';
-import type { MapNode } from './views/nodes';
+import { ComponentEntryNode, type MapNode } from './views/nodes';
 import { ComponentsProvider, RoutesProvider } from './views/providers';
 
 /** Returned from `activate` so integration tests can inspect the providers. */
@@ -18,6 +19,7 @@ export interface ExpoMapApi {
   routes: RoutesProvider;
   components: ComponentsProvider;
   componentsView: vscode.TreeView<MapNode>;
+  map: MapPanel;
   showWhereUsed(editor?: vscode.TextEditor): Promise<Origin | undefined>;
 }
 
@@ -33,7 +35,9 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
   routes.view = routesView;
   components.view = componentsView;
 
-  context.subscriptions.push(service, routesView, componentsView);
+  const map = new MapPanel(context.extensionUri, service);
+
+  context.subscriptions.push(service, routesView, componentsView, map);
 
   // Index in the background; the views show "Indexing…" meanwhile.
   void service.reindex();
@@ -86,6 +90,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
       origin = { kind: 'local', key: `${pick.file}#${pick.name}`, file: pick.file, name: pick.name };
     }
 
+    map.focus(origin.key);
     const node = components.focus(origin);
     await vscode.commands.executeCommand('expoMap.components.focus');
     if (node) await componentsView.reveal(node, { select: true, focus: true, expand: 2 });
@@ -110,6 +115,12 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
     vscode.commands.registerCommand('expoMap.showExternal', () => components.setShowExternal(true)),
     vscode.commands.registerCommand('expoMap.hideExternal', () => components.setShowExternal(false)),
     vscode.commands.registerCommand('expoMap.showWhereUsed', () => showWhereUsed()),
+    vscode.commands.registerCommand('expoMap.openMap', () => map.show()),
+    // Selecting a component in the tree focuses it in the map (when the map is open).
+    componentsView.onDidChangeSelection((e) => {
+      const node = e.selection[0];
+      if (node instanceof ComponentEntryNode && map.isOpen) map.focus(node.entry.key);
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('expoMap.showExternalComponents')) {
         components.setShowExternal(vscode.workspace.getConfiguration('expoMap').get<boolean>('showExternalComponents', false));
@@ -117,7 +128,7 @@ export function activate(context: vscode.ExtensionContext): ExpoMapApi {
     }),
   );
 
-  return { service, routes, components, componentsView, showWhereUsed };
+  return { service, routes, components, componentsView, map, showWhereUsed };
 }
 
 export function deactivate(): void {

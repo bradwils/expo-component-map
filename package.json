@@ -53,6 +53,12 @@
     },
     "commands": [
       {
+        "command": "expoMap.openMap",
+        "title": "Open Map",
+        "category": "Expo Map",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "expoMap.refresh",
         "title": "Refresh",
         "category": "Expo Map",
@@ -60,7 +66,7 @@
       },
       {
         "command": "expoMap.filterComponents",
-        "title": "Filter Components…",
+        "title": "Filter Components\u2026",
         "category": "Expo Map",
         "icon": "$(filter)"
       },
@@ -96,6 +102,16 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "expoMap.openMap",
+          "when": "view == expoMap.routes",
+          "group": "navigation@0"
+        },
+        {
+          "command": "expoMap.openMap",
+          "when": "view == expoMap.components",
+          "group": "navigation@0"
+        },
         {
           "command": "expoMap.refresh",
           "when": "view == expoMap.routes",
@@ -155,7 +171,7 @@
         "expoMap.showExternalComponents": {
           "type": "boolean",
           "default": false,
-          "description": "Also list components that come from packages (expo-router, react-native, …) in the Components view, with their usage sites."
+          "description": "Also list components that come from packages (expo-router, react-native, \u2026) in the Components view, with their usage sites."
         }
       }
     }
@@ -163,20 +179,24 @@
   "scripts": {
     "compile": "npm run typecheck && node esbuild.js",
     "watch": "node esbuild.js --watch",
-    "typecheck": "tsc -p . --noEmit",
+    "typecheck": "tsc -p . --noEmit && tsc -p src/webview --noEmit",
     "build:tests": "tsc -p .",
     "test": "npm run build:tests && npm run test:unit && npm run compile && npm run test:integration",
     "test:unit": "node --test \"out/test/unit/**/*.test.js\"",
     "test:integration": "node out/test/integration/runTest.js",
     "vscode:prepublish": "npm run typecheck && node esbuild.js --production",
-    "package": "vsce package"
+    "package": "vsce package",
+    "screenshots": "npm run build:tests && node esbuild.js && node out/test/visual/screenshot.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
     "@types/vscode": "1.90.0",
     "@vscode/test-electron": "^4.0.0",
     "@vscode/vsce": "^4.1.1",
+    "cytoscape": "^3.35.1",
+    "cytoscape-dagre": "^4.1.0",
     "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.0",
     "typescript": "^5.9.3"
   }
 }

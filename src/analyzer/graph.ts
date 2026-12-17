@@ -5,49 +5,39 @@
  *   _layout             --navigatorChild--> route a Trigger/Screen `name` points to
  *   route / layout file --uses--> the component it default-exports ("screen")
  *   component           --renders--> component / external package component
+ *   _layout             --config--> navigator element (`<NativeTabs>`, kind `navigator`)
+ *   navigator / element --config--> its JSX children (`NativeTabs.Trigger`, `…Icon`, kind `element`)
+ *   element             --opens--> the route a `name="…"` prop points to
  *
  * Intended for visualizations such as a pan/zoom webview map.
  * Pure Node: no `vscode` import.
  */
 import * as path from 'path';
-import type { Origin, RouteNode } from './model';
+import type { JsxUsage, Origin, PropValue, RouteNode } from './model';
+import type { GraphEdge, GraphEdgeKind, GraphNode, ProjectGraph } from './graphTypes';
 import type { ProjectIndex } from './project';
 
-export type GraphNodeKind = 'route' | 'layout' | 'screen' | 'component' | 'external';
-export type GraphEdgeKind = 'renders' | 'routeChild' | 'navigatorChild' | 'uses';
-
-export interface GraphNode {
-  id: string;
-  kind: GraphNodeKind;
-  label: string;
-  /** Absolute file path, when the node lives in a workspace file. */
-  file?: string;
-  /** 0-based position. */
-  line?: number;
-  col?: number;
-  meta?: Record<string, string | number | boolean>;
-}
-
-export interface GraphEdge {
-  from: string;
-  to: string;
-  kind: GraphEdgeKind;
-  /** For `renders`: how many JSX elements in `from` render `to`. For `navigatorChild`: the JSX tag (e.g. `NativeTabs.Trigger`). */
-  meta?: Record<string, string | number | boolean>;
-}
-
-export interface ProjectGraph {
-  root: string;
-  appDir?: string;
-  nodes: GraphNode[];
-  edges: GraphEdge[];
-}
+export type { GraphNodeKind, GraphEdgeKind, GraphNode, GraphEdge, ProjectGraph } from './graphTypes';
 
 /** Node id helpers (stable across rebuilds). */
 export const graphIds = {
   route: (p: string): string => `route:${p}`,
   origin: (o: Origin): string => o.key,
+  navigator: (layoutFile: string): string => `nav:${layoutFile}`,
+  element: (file: string, usage: JsxUsage): string => `el:${file}:${usage.index}`,
 };
+
+function propText(v: PropValue): string {
+  const s = typeof v === 'object' ? v.expr : JSON.stringify(v);
+  return s.length > 60 ? `${s.slice(0, 59)}…` : s;
+}
+
+/** Literal-ish props as `prop:<name>` meta entries (strings are JSON-quoted, expressions are source text). */
+function propsMeta(usage: JsxUsage): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(usage.props)) out[`prop:${k}`] = propText(v);
+  return out;
+}
 
 export function buildGraph(index: ProjectIndex): ProjectGraph {
   const nodes = new Map<string, GraphNode>();
@@ -121,13 +111,52 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
         const node = nodes.get(id)!;
         node.meta = { ...node.meta, navigator: info.navigator };
       }
-      const walk = (cfg: typeof info.config): void => {
+      if (info.navigatorUsage && info.navigatorFile) {
+        const navId = graphIds.navigator(n.path);
+        const nu = info.navigatorUsage;
+        addNode({
+          id: navId,
+          kind: 'navigator',
+          label: nu.tag,
+          file: info.navigatorFile,
+          line: nu.pos.line,
+          col: nu.pos.col,
+          meta: {
+            navigator: info.navigator,
+            relativePath: rel(info.navigatorFile),
+            ...(nu.enclosing ? { hostComponent: `${info.navigatorFile}#${nu.enclosing}` } : {}),
+            ...(info.navigatorOrigin ? { originKey: info.navigatorOrigin.key } : {}),
+            ...propsMeta(nu),
+          },
+        });
+        addEdge(id, navId, 'config');
+      }
+      const walk = (cfg: typeof info.config, parent: string): void => {
         for (const c of cfg) {
-          if (c.target) addEdge(id, graphIds.route(c.target), 'navigatorChild', { tag: c.usage.tag, name: String(c.usage.props.name) });
-          walk(c.children);
+          const elId = graphIds.element(c.file, c.usage);
+          addNode({
+            id: elId,
+            kind: 'element',
+            label: c.usage.tag,
+            file: c.file,
+            line: c.usage.pos.line,
+            col: c.usage.pos.col,
+            meta: {
+              relativePath: rel(c.file),
+              originKey: c.origin.key,
+              ...(c.usage.text ? { text: c.usage.text } : {}),
+              ...propsMeta(c.usage),
+            },
+          });
+          addEdge(parent, elId, 'config');
+          if (c.target) {
+            addEdge(id, graphIds.route(c.target), 'navigatorChild', { tag: c.usage.tag, name: String(c.usage.props.name) });
+            addEdge(elId, graphIds.route(c.target), 'opens');
+          }
+          walk(c.children, elId);
         }
       };
-      walk(info.config);
+      if (info.navigatorUsage) walk(info.config, graphIds.navigator(n.path));
     }
     n.children.forEach((c) => visit(c, id));
   };

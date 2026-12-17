@@ -96,6 +96,29 @@ export async function run(): Promise<void> {
       },
     },
     {
+      name: 'Expo Map: Open Map shows the webview, which renders the graph and can focus a component',
+      fn: async () => {
+        await vscode.commands.executeCommand('expoMap.openMap');
+        assert.ok(api.map.isOpen, 'panel exists');
+        const panel = api.map.webviewPanel!;
+        assert.equal(panel.viewType, 'expoMap.map');
+        await waitFor(() => (api.map.lastRender?.nodeCount ?? 0) > 0, 20000);
+        assert.equal(api.map.lastRender!.mode, 'structure');
+        assert.ok(api.map.lastRender!.edgeCount > 0);
+
+        // Running the command again reuses the panel.
+        await vscode.commands.executeCommand('expoMap.openMap');
+        assert.equal(api.map.webviewPanel, panel);
+
+        api.map.focus('ext:expo-router/native-tabs#NativeTabs.Trigger');
+        await waitFor(() => api.map.lastRender?.mode === 'focus', 10000);
+        assert.ok(api.map.lastRender!.nodeCount > 4, `focus drew ${api.map.lastRender!.nodeCount} nodes`);
+
+        panel.dispose();
+        await waitFor(() => !api.map.isOpen);
+      },
+    },
+    {
       name: 'Creating and deleting a route file updates the index incrementally',
       fn: async () => {
         const file = path.join(root, 'src/app/(tabs)/tmp-integration.tsx');

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!--
+  Standalone page that runs the Screen Inspector panel UI (dist/inspectorView.js)
+  outside VS Code. test/live/e2e.ts loads it in headless Chrome, sends it the
+  state and a component stack, and takes screenshots. Messages the panel would
+  send to the extension are collected in window.__posted.
+-->
+<title>Screen Inspector harness</title>
+<link rel="stylesheet" href="../../media/inspector.css">
+<script>
+  window.__posted = [];
+  const params = new URLSearchParams(location.search);
+  let saved = { device: params.get('device') || 'iphone', path: params.get('path') || '/' };
+  window.acquireVsCodeApi = () => ({
+    postMessage: (m) => window.__posted.push(m),
+    getState: () => saved,
+    setState: (s) => (saved = s),
+  });
+  const THEMES = {
+    dark: {
+      'editor-background': '#1f1f1f', 'foreground': '#cccccc', 'descriptionForeground': '#9d9d9d',
+      'charts-blue': '#3794ff', 'charts-green': '#89d185', 'charts-orange': '#d18616', 'charts-purple': '#b180d7', 'charts-yellow': '#cca700',
+      'editorWidget-background': '#202020', 'editorWidget-border': '#454545', 'button-background': '#0078d4',
+      'button-foreground': '#ffffff', 'button-secondaryBackground': '#313131', 'button-secondaryForeground': '#cccccc',
+      'input-background': '#313131', 'input-foreground': '#cccccc', 'input-border': '#3c3c3c', 'panel-border': '#2b2b2b',
+      'sideBar-background': '#181818', 'list-hoverBackground': '#2a2d2e', 'textLink-foreground': '#4daafc',
+      'badge-background': '#616161', 'badge-foreground': '#f8f8f8',
+    },
+    light: {
+      'editor-background': '#ffffff', 'foreground': '#3b3b3b', 'descriptionForeground': '#717171',
+      'charts-blue': '#1a85ff', 'charts-green': '#388a34', 'charts-orange': '#d18616', 'charts-purple': '#652d90', 'charts-yellow': '#bf8803',
+      'editorWidget-background': '#f8f8f8', 'editorWidget-border': '#c8c8c8', 'button-background': '#005fb8',
+      'button-foreground': '#ffffff', 'button-secondaryBackground': '#e5e5e5', 'button-secondaryForeground': '#3b3b3b',
+      'input-background': '#ffffff', 'input-foreground': '#3b3b3b', 'input-border': '#cecece', 'panel-border': '#e5e5e5',
+      'sideBar-background': '#f8f8f8', 'list-hoverBackground': '#f2f2f2', 'textLink-foreground': '#005fb8',
+      'badge-background': '#cccccc', 'badge-foreground': '#3b3b3b',
+    },
+  };
+  const theme = params.get('theme') || 'dark';
+  for (const [k, v] of Object.entries(THEMES[theme])) document.documentElement.style.setProperty(`--vscode-${k}`, v);
+  document.documentElement.style.setProperty('--vscode-font-family', '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif');
+  document.documentElement.style.setProperty('--vscode-font-size', '13px');
+</script>
+</head>
+<body>
+<script src="../../dist/inspectorView.js"></script>
+</body>
+</html>

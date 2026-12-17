@@ -138,3 +138,27 @@ src/
 - When both `Button.tsx` and `Button.ios.tsx` exist, imports resolve to `Button.tsx`, the way TypeScript does. Usage counts are shared across all platform variants.
 - Only the first workspace folder that looks like an Expo app is indexed in multi-root workspaces.
 - A custom `root` for Expo Router (set through the `expo-router` plugin in `app.json`) isn't read; only `app/` and `src/app/` are checked.
+
+## Screen Inspector (web)
+
+See your app running on **web** inside VS Code and find out which component draws each part of the screen.
+
+1. Start Expo for web: `npx expo start --web` (or click **Start Expo web** in the inspector).
+2. Run **Expo Map: Open Screen Inspector (web)** (also the phone icon in the Routes/Components views, or **Screen Inspector** in the Map toolbar).
+3. The app opens in a phone-sized frame (iPhone, Pixel, small phone, tablet or fill). Then:
+   - **Inspect**: hover anything to highlight it and list the components that draw it, innermost first. Each row shows where that JSX is written (`CategoryRow.tsx:23`, click to open it), where the component is defined, its props, and its style (`style={[styles.chip, …]}` as written, plus the resolved values). Click to select (the app does not receive that click). Esc cancels.
+   - **Outline**: draws a labelled box around every one of your components on the current screen.
+   - **Library**: also list react-native-web and expo-router internals (and outline primitives).
+   - **↗** opens the same inspected URL in your browser.
+
+Rows marked **yours** are components from your project, **RN** rows are React Native / package components you wrote in that JSX (`<Pressable>`, `<ScrollView>`), and **screen** rows are routes and layouts.
+
+How it works: the panel starts a small local proxy in front of the dev server (setting `expoMap.devServerUrl`, default `http://localhost:8081`). The proxy adds the inspector script to the page and passes everything else through, including Fast Refresh. Locations come from React's development stacks, which Metro symbolicates, with the static index as a fallback. Nothing runs until the panel is open, and closing it stops the proxy. Your normal `localhost:8081` page is never modified.
+
+Limitations:
+
+- Web only (development builds of React 19 / Expo SDK 52+). Native iOS/Android screens are not inspected.
+- Lines come from Metro's source maps. If symbolication fails, rows are located by name and marked “(by name)”.
+- Components are recognised as “yours” by name. A package component that shares a name with one of yours is detected once its location is resolved.
+- `NativeTabs` renders a simple web tab bar. `NativeTabs.Trigger.VectorIcon` is not supported on web and crashes server rendering, so guard it with `Platform.OS !== 'web'`.
+- Tests: `npm run test:live` runs an end-to-end check against `../sandbox-app` in headless Chrome.

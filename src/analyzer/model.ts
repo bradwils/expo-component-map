@@ -61,7 +61,12 @@ export interface LocalExport {
   pos: Pos;
 }
 
-export type ComponentWrapper = 'memo' | 'forwardRef' | 'memo(forwardRef)' | 'class';
+/**
+ * How a component is wrapped: `memo`, `forwardRef`, `memo(forwardRef)`, `class`,
+ * or the name of any other higher-order component (`observer`, `withAuth`,
+ * `styled`, nested as `observer(withAuth)`).
+ */
+export type ComponentWrapper = 'memo' | 'forwardRef' | 'memo(forwardRef)' | 'class' | (string & {});
 
 /** A React component defined in a file. */
 export interface ComponentDef {
@@ -74,6 +79,20 @@ export interface ComponentDef {
   wrapper?: ComponentWrapper;
   /** True when there was no identifier and `name` was synthesized from the file name. */
   anonymous?: boolean;
+  /**
+   * Unique-within-file id, set only when it differs from `name`: nested
+   * components that share a name with another component in the same file
+   * (e.g. an `Item` inside both `ListA` and `ListB`) get `Item@<line>:<col>`
+   * (1-based). Use `componentId(def)` to read it.
+   */
+  id?: string;
+  /** For components defined inside another component: that component's id. */
+  scope?: string;
+}
+
+/** Unique-within-file id of a component (its name unless disambiguated, see `ComponentDef.id`). */
+export function componentId(def: Pick<ComponentDef, 'name' | 'id'>): string {
+  return def.id ?? def.name;
 }
 
 /** One JSX element (`<Foo …>` or `<Foo … />`) occurring in a file. */
@@ -88,10 +107,36 @@ export interface JsxUsage {
   parent: number;
   /** Name of the component definition this JSX is inside, if any. */
   enclosing?: string;
+  /** Id of that component when it differs from its name (see `ComponentDef.id`). */
+  enclosingId?: string;
+  /**
+   * Set when this element is written inside a prop of its parent element rather
+   * than as a child, e.g. `options.headerRight` for
+   * `<Stack.Screen options={{ headerRight: () => <Btn /> }} />`.
+   */
+  viaProp?: string;
   /** Literal-ish props. Spread props appear under the key `...`. */
   props: Record<string, PropValue>;
   /** Trimmed static text children, e.g. `Home` for `<Label>Home</Label>`. */
   text?: string;
+}
+
+/** A PascalCase identifier (or member expression) used as a JSX attribute value: `component={X}`. */
+export interface ComponentReference {
+  /** Identifier text, e.g. `Sep` or `UI.Header`. */
+  name: string;
+  /** Attribute name, e.g. `ItemSeparatorComponent`. */
+  prop: string;
+  pos: Pos;
+  /** Index (in `FileAnalysis.jsx`) of the element carrying the attribute. */
+  element: number;
+  enclosing?: string;
+  enclosingId?: string;
+}
+
+/** Id of the component a JSX usage (or reference) is inside, if any. */
+export function enclosingIdOf(u: { enclosing?: string; enclosingId?: string }): string | undefined {
+  return u.enclosingId ?? u.enclosing;
 }
 
 export interface FileAnalysis {
@@ -102,6 +147,8 @@ export interface FileAnalysis {
   exports: LocalExport[];
   components: ComponentDef[];
   jsx: JsxUsage[];
+  /** Components passed by reference as a prop value, e.g. `ItemSeparatorComponent={Sep}`. */
+  references?: ComponentReference[];
   /** Syntax errors reported by the parser (the file is still analyzed best-effort). */
   parseErrors: number;
 }
@@ -128,8 +175,16 @@ export type Origin =
 /** A JSX usage plus the file it lives in and where it resolves to. */
 export interface UsageSite {
   file: string;
+  /**
+   * The JSX element. For `kind: 'reference'` this is a synthetic usage with
+   * `index: -1`, `tag` = the referenced name, `parent` = the element carrying the prop.
+   */
   usage: JsxUsage;
   origin: Origin;
+  /** `jsx` (default when absent): `<X/>`. `reference`: passed as a prop value, e.g. `component={X}`. */
+  kind?: 'jsx' | 'reference';
+  /** For references: the prop name, e.g. `ItemSeparatorComponent`. */
+  prop?: string;
 }
 
 /** Key for a local component: `<absolute file>#<name>`. */

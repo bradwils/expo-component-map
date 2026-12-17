@@ -10,7 +10,7 @@
  * Pure Node: no `vscode` import.
  */
 import * as path from 'path';
-import type { Origin, RouteNode } from './model';
+import { componentId, componentKey, enclosingIdOf, type Origin, type RouteNode } from './model';
 import type { ProjectIndex } from './project';
 
 export type GraphNodeKind = 'route' | 'layout' | 'screen' | 'component' | 'external';
@@ -76,7 +76,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
   // ---- Local components
   for (const def of index.allComponents()) {
     addNode({
-      id: `${def.file}#${def.name}`,
+      id: componentKey(def.file, componentId(def)),
       kind: 'component',
       label: def.name,
       file: def.file,
@@ -102,7 +102,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
     if (!isFolder) {
       const screen = index.defaultExportComponent(n.path);
       if (screen) {
-        const sid = `${screen.file}#${screen.name}`;
+        const sid = componentKey(screen.file, componentId(screen));
         addNode({
           id: sid,
           kind: 'screen',
@@ -139,7 +139,7 @@ export function buildGraph(index: ProjectIndex): ProjectGraph {
       if (!u.enclosing) continue;
       const origin = index.resolveUsage(fa.file, u);
       if (origin.kind === 'intrinsic' || origin.kind === 'unknown') continue;
-      const from = `${fa.file}#${u.enclosing}`;
+      const from = componentKey(fa.file, enclosingIdOf(u)!);
       if (!nodes.has(from)) continue;
       if (origin.kind === 'external') {
         addNode({ id: origin.key, kind: 'external', label: origin.name, meta: { package: origin.package } });

@@ -7,8 +7,10 @@
  */
 import * as path from 'path';
 import * as ts from 'typescript';
+import { componentId } from './model';
 import type {
   ComponentDef,
+  ComponentReference,
   ComponentWrapper,
   FileAnalysis,
   ImportBinding,
@@ -51,25 +53,62 @@ export function nameFromFile(file: string): string {
   return pascal || 'Component';
 }
 
-/** Recognises `memo(x)`, `React.memo(x)`, `forwardRef(x)`, `React.forwardRef(x)` and nesting of them. */
+/** Calls that take a component-like first argument but do not return a component. */
+const NOT_WRAPPERS = /^(use[A-Z]\w*|createContext|lazy|require)$/;
+
+function stripParens(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isSatisfiesExpression(cur)) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+/** `memo` for `memo(x)` / `React.memo(x)`, `connect` for `connect(mapState)(x)`. */
+function calleeName(callee: ts.Expression): string | undefined {
+  if (ts.isIdentifier(callee)) return callee.text;
+  if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+  if (ts.isCallExpression(callee)) return calleeName(callee.expression);
+  return undefined;
+}
+
+/** Can `expr` be the component argument of a higher-order component call? */
+function isComponentArg(expr: ts.Expression): boolean {
+  const e = stripParens(expr);
+  if (ts.isIdentifier(e)) return isPascalCase(e.text);
+  if (ts.isPropertyAccessExpression(e)) return isPascalCase(e.name.text);
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return containsJsx(e);
+  if (ts.isClassExpression(e)) return true;
+  if (ts.isCallExpression(e)) return unwrapComponentCall(e)?.wrapper !== undefined;
+  return false;
+}
+
+/**
+ * Recognises component wrappers: `memo(x)`, `React.forwardRef(x)`, and any
+ * higher-order component call whose first argument is a PascalCase identifier
+ * or a function containing JSX (`observer(() => <View/>)`, `withAuth(Screen)`,
+ * `styled(View)`, `connect(map)(Screen)`), including nesting of them.
+ */
 function unwrapComponentCall(
   expr: ts.Expression,
 ): { inner: ts.Expression; wrapper?: ComponentWrapper } | undefined {
   const wrappers: string[] = [];
   let cur: ts.Expression = expr;
   for (;;) {
-    while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isSatisfiesExpression(cur)) {
-      cur = cur.expression;
+    cur = stripParens(cur);
+    // styled(View)`...`
+    if (ts.isTaggedTemplateExpression(cur) && ts.isCallExpression(cur.tag)) {
+      cur = cur.tag;
+      continue;
     }
     if (ts.isCallExpression(cur) && cur.arguments.length > 0) {
-      const callee = cur.expression;
-      const calleeName = ts.isIdentifier(callee)
-        ? callee.text
-        : ts.isPropertyAccessExpression(callee)
-          ? callee.name.text
-          : undefined;
-      if (calleeName === 'memo' || calleeName === 'forwardRef') {
-        wrappers.push(calleeName);
+      const name = calleeName(cur.expression);
+      if (
+        name === 'memo' ||
+        name === 'forwardRef' ||
+        (name !== undefined && !NOT_WRAPPERS.test(name) && isComponentArg(cur.arguments[0]))
+      ) {
+        wrappers.push(name);
         cur = cur.arguments[0];
         continue;
       }
@@ -80,8 +119,8 @@ function unwrapComponentCall(
   if (wrappers.length === 0) {
     return { inner: cur };
   }
-  const wrapper: ComponentWrapper =
-    wrappers.length > 1 ? 'memo(forwardRef)' : (wrappers[0] as 'memo' | 'forwardRef');
+  // ['memo', 'forwardRef'] -> 'memo(forwardRef)'
+  const wrapper: ComponentWrapper = wrappers.reduceRight((acc, w) => (acc ? `${w}(${acc})` : w), '');
   return { inner: cur, wrapper };
 }
 
@@ -132,8 +171,15 @@ export function analyzeFile(file: string, text: string): FileAnalysis {
   const components: ComponentDef[] = [];
   const jsx: JsxUsage[] = [];
 
-  /** Maps a component-defining AST node to its component name, so the JSX walk knows its enclosing component. */
-  const componentNodes = new Map<ts.Node, string>();
+  const references: ComponentReference[] = [];
+
+  /** Maps a component-defining AST node to its index in `components`, so the JSX walk knows its enclosing component. */
+  const componentNodes = new Map<ts.Node, number>();
+  /** For components found during the JSX walk (nested ones): the index of the component they are defined in. */
+  const nestedIn = new Map<number, number | undefined>();
+  /** Enclosing component index of each JSX usage / reference (resolved to names and ids at the end). */
+  const jsxEnclosing: (number | undefined)[] = [];
+  const refEnclosing: (number | undefined)[] = [];
 
   const addComponent = (
     node: ts.Node,
@@ -142,9 +188,10 @@ export function analyzeFile(file: string, text: string): FileAnalysis {
     kind: ComponentDef['kind'],
     wrapper?: ComponentWrapper,
     anonymous?: boolean,
-  ): void => {
+  ): number => {
     components.push({ name, file, pos: pos(nameNode), kind, wrapper, anonymous: anonymous || undefined });
-    componentNodes.set(node, name);
+    componentNodes.set(node, components.length - 1);
+    return components.length - 1;
   };
 
   const isClassComponent = (node: ts.ClassLikeDeclaration): boolean =>
@@ -153,23 +200,24 @@ export function analyzeFile(file: string, text: string): FileAnalysis {
     );
 
   /** Inspect `const X = <expr>` and register X as a component if it looks like one. */
-  const considerVariable = (decl: ts.VariableDeclaration): void => {
-    if (!ts.isIdentifier(decl.name) || !decl.initializer) return;
+  const considerVariable = (decl: ts.VariableDeclaration): number | undefined => {
+    if (!ts.isIdentifier(decl.name) || !decl.initializer) return undefined;
     const name = decl.name.text;
-    if (!isPascalCase(name)) return;
+    if (!isPascalCase(name)) return undefined;
     const unwrapped = unwrapComponentCall(decl.initializer);
-    if (!unwrapped) return;
+    if (!unwrapped) return undefined;
     const { inner, wrapper } = unwrapped;
     if (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner)) {
       if (wrapper || containsJsx(inner)) {
-        addComponent(inner, decl.name, name, 'arrow', wrapper);
+        return addComponent(inner, decl.name, name, 'arrow', wrapper);
       }
     } else if (ts.isClassExpression(inner) && isClassComponent(inner)) {
-      addComponent(inner, decl.name, name, 'class', 'class');
-    } else if (wrapper && ts.isIdentifier(inner)) {
-      // const Fancy = memo(Plain): a wrapped alias. Record it as its own component.
-      addComponent(decl, decl.name, name, 'arrow', wrapper);
+      return addComponent(inner, decl.name, name, 'class', 'class');
+    } else if (wrapper && (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner))) {
+      // const Fancy = memo(Plain) / styled(View): a wrapped alias. Record it as its own component.
+      return addComponent(decl, decl.name, name, 'arrow', wrapper);
     }
+    return undefined;
   };
 
   // ---- Pass 1: top-level statements (imports, exports, component definitions)
@@ -305,11 +353,26 @@ export function analyzeFile(file: string, text: string): FileAnalysis {
     return { expr: t };
   };
 
+  // `Fragment` / `React.Fragment` from react are treated like `<>`: not recorded.
+  const reactNamespaces = new Set(['React']);
+  const reactFragments = new Set<string>();
+  for (const b of imports) {
+    if (b.source !== 'react') continue;
+    if (b.kind !== 'named') reactNamespaces.add(b.local);
+    else if (b.imported === 'Fragment') reactFragments.add(b.local);
+  }
+  const isReactFragment = (tag: string): boolean => {
+    const dot = tag.indexOf('.');
+    if (dot < 0) return reactFragments.has(tag);
+    return tag.slice(dot + 1) === 'Fragment' && reactNamespaces.has(tag.slice(0, dot));
+  };
+
   const recordElement = (
     opening: ts.JsxOpeningElement | ts.JsxSelfClosingElement,
     parent: number,
-    enclosing: string | undefined,
+    enclosing: number | undefined,
     element: ts.JsxElement | undefined,
+    viaProp: string | undefined,
   ): number => {
     const props: Record<string, PropValue> = {};
     for (const attr of opening.attributes.properties) {
@@ -333,46 +396,108 @@ export function analyzeFile(file: string, text: string): FileAnalysis {
       tag: tagNameText(opening.tagName),
       pos: pos(opening.tagName),
       parent,
-      enclosing,
+      enclosing: enclosing !== undefined ? components[enclosing].name : undefined,
       props,
       text,
     };
+    if (viaProp !== undefined) usage.viaProp = viaProp;
     jsx.push(usage);
+    jsxEnclosing.push(enclosing);
     return usage.index;
   };
 
-  const walk = (node: ts.Node, parent: number, enclosing: string | undefined): void => {
+  /** `X` or `UI.Header` (last segment PascalCase) as an attribute value: a component passed by reference. */
+  const referenceName = (e: ts.Expression): string | undefined => {
+    if (ts.isIdentifier(e)) return isPascalCase(e.text) ? e.text : undefined;
+    if (ts.isPropertyAccessExpression(e) && isPascalCase(e.name.text)) {
+      let root: ts.Expression = e;
+      while (ts.isPropertyAccessExpression(root)) root = root.expression;
+      return ts.isIdentifier(root) ? e.getText(sf) : undefined;
+    }
+    return undefined;
+  };
+
+  const propKey = (name: ts.Node): string | undefined =>
+    ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? name.text : undefined;
+
+  /**
+   * `propPath` is set while walking inside a JSX attribute value: it is the
+   * attribute name plus any object keys on the way (`options.headerRight`).
+   */
+  const walk = (node: ts.Node, parent: number, enclosing: number | undefined, propPath?: string): void => {
     // Nested component definitions (e.g. `function Row()` inside a module or a component).
     if (!componentNodes.has(node)) {
+      let added: number | undefined;
       if (ts.isFunctionDeclaration(node) && node.name && isPascalCase(node.name.text) && node.body && containsJsx(node.body)) {
-        addComponent(node, node.name, node.name.text, 'function');
+        added = addComponent(node, node.name, node.name.text, 'function');
       } else if (ts.isVariableDeclaration(node) && node.parent?.parent?.parent !== sf) {
-        considerVariable(node);
+        added = considerVariable(node);
       }
+      if (added !== undefined) nestedIn.set(added, enclosing);
     }
-    const compName = componentNodes.get(node);
-    if (compName !== undefined) {
-      enclosing = compName;
+    const compIdx = componentNodes.get(node);
+    if (compIdx !== undefined) {
+      enclosing = compIdx;
       parent = -1; // a nested component starts its own render tree
+      propPath = undefined;
     }
 
-    if (ts.isJsxElement(node)) {
-      const idx = recordElement(node.openingElement, parent, enclosing, node);
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      const children = ts.isJsxElement(node) ? node.children : undefined;
+      if (isReactFragment(tagNameText(opening.tagName))) {
+        children?.forEach((child) => walk(child, parent, enclosing, propPath));
+        return;
+      }
+      const idx = recordElement(opening, parent, enclosing, ts.isJsxElement(node) ? node : undefined, propPath);
       // attributes may contain JSX too (e.g. tabBarIcon={() => <Icon/>})
-      ts.forEachChild(node.openingElement, (c) => walk(c, idx, enclosing));
-      for (const child of node.children) walk(child, idx, enclosing);
+      ts.forEachChild(opening, (c) => walk(c, idx, enclosing));
+      children?.forEach((child) => walk(child, idx, enclosing));
       return;
     }
-    if (ts.isJsxSelfClosingElement(node)) {
-      const idx = recordElement(node, parent, enclosing, undefined);
-      ts.forEachChild(node, (c) => walk(c, idx, enclosing));
+    if (ts.isJsxAttribute(node)) {
+      const prop = ts.isIdentifier(node.name) ? node.name.text : node.name.getText(sf);
+      const init = node.initializer;
+      const value = init && ts.isJsxExpression(init) && init.expression ? stripParens(init.expression) : undefined;
+      const ref = value && referenceName(value);
+      if (ref) {
+        references.push({ name: ref, prop, pos: pos(value), element: parent, enclosing: enclosing !== undefined ? components[enclosing].name : undefined });
+        refEnclosing.push(enclosing);
+      }
+      if (init) walk(init, parent, enclosing, prop);
       return;
     }
-    ts.forEachChild(node, (c) => walk(c, parent, enclosing));
+    if (
+      propPath !== undefined &&
+      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node) || ts.isMethodDeclaration(node))
+    ) {
+      const key = propKey(node.name);
+      const sub = key !== undefined ? `${propPath}.${key}` : propPath;
+      ts.forEachChild(node, (c) => walk(c, parent, enclosing, sub));
+      return;
+    }
+    ts.forEachChild(node, (c) => walk(c, parent, enclosing, propPath));
   };
   walk(sf, -1, undefined);
 
+  // Same-named nested components (an `Item` inside both `ListA` and `ListB`)
+  // get a position-based id so their usages and render trees stay apart.
+  const nameCount = new Map<string, number>();
+  for (const c of components) nameCount.set(c.name, (nameCount.get(c.name) ?? 0) + 1);
+  components.forEach((c, i) => {
+    if (nestedIn.has(i) && (nameCount.get(c.name) ?? 0) > 1) c.id = `${c.name}@${c.pos.line + 1}:${c.pos.col + 1}`;
+  });
+  for (const [i, outer] of nestedIn) {
+    if (outer !== undefined) components[i].scope = componentId(components[outer]);
+  }
+  const setEnclosingId = (u: { enclosingId?: string }, enc: number | undefined): void => {
+    const id = enc !== undefined ? components[enc].id : undefined;
+    if (id !== undefined) u.enclosingId = id;
+  };
+  jsx.forEach((u, i) => setEnclosingId(u, jsxEnclosing[i]));
+  references.forEach((r, i) => setEnclosingId(r, refEnclosing[i]));
+
   const parseErrors = (sf as unknown as { parseDiagnostics?: unknown[] }).parseDiagnostics?.length ?? 0;
 
-  return { file, imports, reExports, exports, components, jsx, parseErrors };
+  return { file, imports, reExports, exports, components, jsx, references, parseErrors };
 }

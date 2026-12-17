@@ -154,5 +154,17 @@ export function resolveRouteName(dirNode: RouteNode, name: string): string | und
   if (!cur || cur === dirNode) return undefined;
   const layout = cur.children.find((c) => c.kind === 'layout');
   const index = cur.children.find((c) => c.segment === 'index');
-  return (layout ?? index)?.path ?? cur.path;
+  // Never a folder (it can't be opened as a document): fall back to the first route file inside.
+  return (layout ?? index)?.path ?? firstRouteFile(cur);
+}
+
+function firstRouteFile(n: RouteNode): string | undefined {
+  const isFolder = (c: RouteNode): boolean => c.kind === 'directory' || c.kind === 'group';
+  const file = n.children.find((c) => !isFolder(c));
+  if (file) return file.path;
+  for (const c of n.children) {
+    const f = firstRouteFile(c);
+    if (f) return f;
+  }
+  return undefined;
 }
